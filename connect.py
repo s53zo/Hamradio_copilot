@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 import sqlite3
 import argparse
 import os
+import uuid
 import signal
 from threading import Event
 import select
@@ -284,11 +285,13 @@ def collect_telnet(batch, receiver_countries, resolve, host, port, login_callsig
             sock.close()
 
 
-def collect_mqtt(batch, receiver_countries, resolve, host, port, stopped):
-    client = mqtt.Client(client_id="S50DXS")
+def collect_mqtt(batch, receiver_countries, resolve, host, port, stopped, tls=True):
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"copilot-{uuid.uuid4().hex}")
+    if tls:
+        client.tls_set()
     rejected = Counter()
 
-    def on_connect(client, userdata, flags, rc):
+    def on_connect(client, userdata, flags, rc, properties):
         if rc != 0:
             logging.warning("MQTT broker refused connection: %s", rc)
             return
@@ -344,7 +347,7 @@ def collect_mqtt(batch, receiver_countries, resolve, host, port, stopped):
         client.disconnect()
 
 
-def run(connection_type, receiver_countries, mqtt_host, mqtt_port, host, port, login_callsign):
+def run(connection_type, receiver_countries, mqtt_host, mqtt_port, host, port, login_callsign, mqtt_tls=True):
     with open("cty.plist", "rb") as source:
         resolve = callsign_resolver(plistlib.load(source))
     conn, _ = setup_database()
@@ -355,7 +358,7 @@ def run(connection_type, receiver_countries, mqtt_host, mqtt_port, host, port, l
     original_handlers = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
         if connection_type == "mqtt":
-            collect_mqtt(batch, receiver_countries, resolve, mqtt_host, mqtt_port, stopped)
+            collect_mqtt(batch, receiver_countries, resolve, mqtt_host, mqtt_port, stopped, mqtt_tls)
         else:
             collect_telnet(batch, receiver_countries, resolve, host, port, login_callsign, stopped)
     finally:
@@ -381,7 +384,8 @@ if __name__ == '__main__':
 
     # MQTT-specific arguments
     parser.add_argument("--mqtt-host", help="Specify hostname/address of the MQTT broker", default="mqtt.pskreporter.info")
-    parser.add_argument("--mqtt-port", help="Specify port for the MQTT broker", type=int, default=1883)
+    parser.add_argument("--mqtt-port", help="Specify port for the MQTT broker", type=int, default=None)
+    parser.add_argument("--mqtt-plaintext", action="store_true", help="Use unencrypted MQTT for a local broker")
 
     args = parser.parse_args()
 
@@ -396,4 +400,5 @@ if __name__ == '__main__':
     logging.debug(f"Receiver countries to track: {receiver_countries}")
 
     # Run the main function with provided arguments
-    run(args.connection_type, receiver_countries, args.mqtt_host, args.mqtt_port, args.address, args.port, args.login_callsign)
+    run(args.connection_type, receiver_countries, args.mqtt_host, args.mqtt_port or (1883 if args.mqtt_plaintext else 1884),
+        args.address, args.port, args.login_callsign, mqtt_tls=not args.mqtt_plaintext)
