@@ -682,6 +682,7 @@ def run(access_key=None, secret_key=None, s3_buck=None, include_solar_data=False
         # Fetch solar widget XML data.
         try:
             solar_response = requests.get("https://www.hamqsl.com/solarxml.php", timeout=(3, 10))
+            solar_response.raise_for_status()
             xml_data = solar_response.content
             root = ET.fromstring(xml_data)
         except Exception as e:
@@ -700,6 +701,8 @@ def run(access_key=None, secret_key=None, s3_buck=None, include_solar_data=False
                 "Lat.": root.findtext("solardata/latdegree"),
             }
 
+            solar_data = {key: html.escape(value or "N/A") for key, value in solar_data.items()}
+
             conditions = {
                 "80m-40m": {"Day": "", "Night": ""},
                 "30m-20m": {"Day": "", "Night": ""},
@@ -711,8 +714,8 @@ def run(access_key=None, secret_key=None, s3_buck=None, include_solar_data=False
                 band_name = band.get("name")
                 time_of_day = band.get("time")
                 condition = band.text
-                if band_name in conditions:
-                    conditions[band_name][time_of_day.capitalize()] = condition
+                if band_name in conditions and time_of_day in ("day", "night", "Day", "Night"):
+                    conditions[band_name][time_of_day.capitalize()] = html.escape(condition or "N/A")
 
             # HTML content for solar data and band conditions
             solar_table_html = f"""
