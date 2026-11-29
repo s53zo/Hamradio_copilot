@@ -48,6 +48,8 @@ def setup_database():
         )
     ''')
 
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_timestamp ON callsigns(timestamp)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_spotter_timestamp ON callsigns(spotter, timestamp)")
     conn.commit()
     logging.debug("Database setup complete.")
     return conn, cursor

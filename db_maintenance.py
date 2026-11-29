@@ -65,6 +65,7 @@ def main():
         "timestamp": "idx_timestamp"
     }
     composite_indexes = {
+        "idx_spotter_timestamp": "CREATE INDEX idx_spotter_timestamp ON callsigns(spotter, timestamp)",
         "idx_zone_band": f"CREATE INDEX idx_zone_band ON {table_name}(zone, band);",
         "idx_timestamp_zone": f"CREATE INDEX idx_timestamp_zone ON {table_name}(timestamp, zone);"
     }
