@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+    <html lang="en">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <meta http-equiv="refresh" content="60">
+        <title>__TITLE__</title>
+        <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+        <link rel="stylesheet" href="__TOOLTIP_CSS__">
+        <style>
+            :root {
+                --bg: #f5f0e8;
+                --bg-deep: #efe7da;
+                --ink: #1f1b16;
+                --muted: #6e6358;
+                --accent: #0a8f95;
+                --grid: #e5dccd;
+                --card: rgba(255, 255, 255, 0.8);
+                --shadow: 0 16px 40px rgba(24, 18, 12, 0.15);
+                --row-height: 18px;
+                --header-height: 22px;
+                --zone-width: 36px;
+                --cell-font-size: 0.72rem;
+                --cell-line-height: 1.1;
+                --cell-pad-y: 1px;
+                --cell-pad-x: 3px;
+                --count-font-size: 0.55rem;
+                --iqr-font-size: 0.55rem;
+                --sparkline-width: 28px;
+                --sparkline-height: 12px;
+            }
+
+            * {
+                box-sizing: border-box;
+            }
+
+            body {
+                margin: 0;
+                font-family: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+                background:
+                    radial-gradient(circle at 20% 15%, rgba(10, 143, 149, 0.14), transparent 50%),
+                    radial-gradient(circle at 80% 10%, rgba(175, 126, 59, 0.18), transparent 55%),
+                    linear-gradient(180deg, var(--bg) 0%, var(--bg-deep) 100%);
+                color: var(--ink);
+                min-height: 100vh;
+            }
+
+            .page {
+                max-width: __PAGE_WIDTH__px;
+                margin: 0 auto;
+                padding: 6px 10px 10px;
+                height: 100vh;
+                display: flex;
+                flex-direction: column;
+            }
+
+            .hero {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 4px 10px;
+                align-items: baseline;
+                margin-bottom: 4px;
+            }
+
+            .hero h1 {
+                font-family: "Fraunces", serif;
+                font-size: clamp(1rem, 1.6vw, 1.4rem);
+                letter-spacing: 0.01em;
+                margin: 0;
+                line-height: 1.1;
+            }
+
+            .hero .meta {
+                font-size: 0.68rem;
+                color: var(--muted);
+                line-height: 1.1;
+            }
+
+            .panel {
+                background: var(--card);
+                border: 1px solid rgba(31, 27, 22, 0.08);
+                border-radius: 14px;
+                padding: 6px;
+                box-shadow: var(--shadow);
+                backdrop-filter: blur(6px);
+                display: flex;
+                flex-direction: column;
+                flex: 1;
+                min-height: 0;
+            }
+
+            .grid-wrap {
+                overflow-x: auto;
+                overflow-y: hidden;
+                border-radius: 12px;
+                border: 1px solid var(--grid);
+                background: white;
+                flex: 1;
+                min-height: 0;
+                display: flex;
+                flex-direction: column;
+            }
+
+            .grid {
+                display: grid;
+                min-width: __GRID_WIDTH__px;
+                font-size: var(--cell-font-size);
+                line-height: var(--cell-line-height);
+            }
+
+            .grid.header {
+                grid-auto-rows: var(--header-height, 22px);
+            }
+
+            .grid.body {
+                grid-auto-rows: var(--row-height);
+                flex: 1;
+                min-height: 0;
+                background: repeating-linear-gradient(
+                    180deg,
+                    rgba(15, 12, 9, 0.02) 0,
+                    rgba(15, 12, 9, 0.02) var(--row-height),
+                    transparent var(--row-height),
+                    transparent calc(var(--row-height) * 2)
+                );
+            }
+
+            .cell {
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                padding: var(--cell-pad-y) var(--cell-pad-x);
+                white-space: nowrap;
+                outline: 1px solid var(--grid);
+                outline-offset: -1px;
+                position: relative;
+                cursor: pointer;
+            }
+
+            .grid.header .cell {
+                font-weight: 600;
+                background: rgba(255, 255, 255, 0.96);
+                cursor: default;
+            }
+
+            .grid.body .cell {
+                height: var(--row-height);
+                overflow: hidden;
+            }
+
+            .zone-cell {
+                font-weight: 600;
+                color: var(--ink);
+                cursor: help;
+            }
+
+            .cell-content {
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                gap: 4px;
+                height: 100%;
+            }
+
+            .cell-content svg {
+                width: var(--sparkline-width);
+                height: var(--sparkline-height);
+            }
+
+            .count-text {
+                font-size: var(--count-font-size);
+                color: rgba(31, 27, 22, 0.6);
+            }
+
+            .iqr-text {
+                font-size: var(--iqr-font-size);
+                color: rgba(31, 27, 22, 0.55);
+            }
+
+            .legend {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 6px 10px;
+                font-size: 0.65rem;
+                color: var(--muted);
+                margin-top: 4px;
+                align-items: center;
+            }
+
+            .legend .swatch {
+                width: 14px;
+                height: 14px;
+                border-radius: 3px;
+                border: 1px solid rgba(0, 0, 0, 0.1);
+            }
+
+            .station-list {
+                display: inline-grid;
+                grid-template-columns: repeat(4, minmax(70px, max-content));
+                gap: 4px;
+                padding: 8px;
+                background: #f0f6f7;
+                color: #222;
+                width: fit-content;
+                max-width: 100%;
+            }
+
+            .station-list div {
+                padding: 2px 4px;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
+
+            .footer {
+                margin-top: 4px;
+                text-align: center;
+                font-size: 0.65rem;
+                color: var(--muted);
+            }
+        </style>
+    </head>
+    <body>
+        <div class="page">
+            <div class="hero">
+                <h1>__TITLE__</h1>
+                <div class="meta" id="meta">Loading…</div>
+                <div class="meta" id="build">UI 2026.01.20.1</div>
+            </div>
+            <div class="panel">
+                <div class="grid-wrap">
+                    <div class="grid header" id="snr-header"></div>
+                    <div class="grid body" id="snr-body"></div>
+                </div>
+                <div class="legend" id="legend"></div>
+                <div class="footer">
+                    Make your own SNR overview: <a href="https://github.com/s53zo/Hamradio_copilot">github.com/s53zo/Hamradio_copilot</a>
+                </div>
+            </div>
+        </div>
+
+        <script src="__TOOLTIP_JS__"></script>
+        <script src="__TOOLTIP_LIB__"></script>
+        <script>
+            const DATA_URL = "__DATA_URL__";
+            let resizeObserver;
+
+            const escapeHtml = (value) => {
+                const div = document.createElement("div");
+                div.textContent = value;
+                return div.innerHTML;
+            };
+
+            const getIntensity = (count, maxCount = 1000) => {
+                const minIntensity = 0.2;
+                const maxAdditional = 0.8;
+                const a = 10.0 / maxCount;
+                return minIntensity + maxAdditional * (1 - Math.exp(-a * count));
+            };
+
+            const hslToRgb = (h, s, l) => {
+                if (s === 0) return [l, l, l];
+                const hueToRgb = (p, q, t) => {
+                    if (t < 0) t += 1;
+                    if (t > 1) t -= 1;
+                    if (t < 1/6) return p + (q - p) * 6 * t;
+                    if (t < 1/2) return q;
+                    if (t < 2/3) return p + (q - p) * (2/3 - t) * 6;
+                    return p;
+                };
+                const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+                const p = 2 * l - q;
+                return [
+                    hueToRgb(p, q, h + 1/3),
+                    hueToRgb(p, q, h),
+                    hueToRgb(p, q, h - 1/3),
+                ];
+            };
+
+            const snrToColor = (snr, count) => {
+                if (snr === null || count === 0) return "#ffffff";
+                let hue = 120;
+                if (snr < -15) hue = 220;
+                else if (snr < -10) hue = 200;
+                else if (snr < 0) hue = 90;
+
+                const intensity = getIntensity(count);
+                const sat = 0.8;
+                const minLightness = 0.32;
+                const maxLightness = 0.7;
+                const lightness = minLightness + intensity * (maxLightness - minLightness);
+                const [r, g, b] = hslToRgb(hue / 360, sat, lightness);
+                return `rgb(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)})`;
+            };
+
+            const renderSparkline = (values, slope) => {
+                if (!values || values.length < 2) return "";
+                const width = 28;
+                const height = 12;
+                const strokeWidth = 1;
+                const minVal = Math.min(...values);
+                const maxVal = Math.max(...values);
+                const range = maxVal - minVal || 1;
+                const points = values.map((v, i) => {
+                    const x = (i / (values.length - 1)) * (width - strokeWidth * 2) + strokeWidth;
+                    const y = ((v - minVal) / range) * (height - strokeWidth * 2) + strokeWidth;
+                    return [x, height - y];
+                });
+                const mainPoints = points.slice(0, -1).map(p => p.join(",")).join(" ");
+                const lastPoints = points.slice(-2).map(p => p.join(",")).join(" ");
+                let trendColor = "#1f1b16";
+                if (slope !== null) {
+                    if (slope > 0.1) trendColor = "#1f9d55";
+                    else if (slope < -0.1) trendColor = "#c2410c";
+                }
+                return `
+                    <svg width="${width}" height="${height}" aria-hidden="true">
+                        <polyline points="${mainPoints}" fill="none" stroke="#1f1b16" stroke-width="${strokeWidth}"/>
+                        <polyline points="${lastPoints}" fill="none" stroke="${trendColor}" stroke-width="${strokeWidth}"/>
+                    </svg>
+                `;
+            };
+
+            const formatSNR = (median, q1, q3) => {
+                if (median === null) return "N/A";
+                const rounded = Math.round(median);
+                if (q1 === null || q3 === null) return `${rounded}`;
+                return `${rounded} <span class="iqr-text">${Math.round(q1)}⁄${Math.round(q3)}</span>`;
+            };
+
+            const renderLegend = () => {
+                const legend = document.getElementById("legend");
+                const items = [
+                    { label: "Strong (>= 0 dB)", snr: 0 },
+                    { label: "Moderate (-10 to 0 dB)", snr: -5 },
+                    { label: "Weak (-15 to -10 dB)", snr: -12 },
+                    { label: "Very weak (< -15 dB)", snr: -20 },
+                ];
+                legend.innerHTML = items.map(item => {
+                    const color = snrToColor(item.snr, 25);
+                    return `
+                        <span style="display:flex;align-items:center;gap:6px;">
+                            <span class="swatch" style="background:${color};"></span>
+                            ${item.label}
+                        </span>
+                    `;
+                }).join("");
+            };
+
+            const buildTable = (data) => {
+                const header = document.getElementById("snr-header");
+                const body = document.getElementById("snr-body");
+                const template = `var(--zone-width) repeat(${data.band_order.length}, minmax(0, 1fr))`;
+                header.style.gridTemplateColumns = template;
+                body.style.gridTemplateColumns = template;
+                header.innerHTML = "";
+                body.innerHTML = "";
+
+                const headerZone = document.createElement("div");
+                headerZone.className = "cell header-cell";
+                headerZone.textContent = "Zone";
+                header.appendChild(headerZone);
+
+                data.band_order.forEach(band => {
+                    const bandCell = document.createElement("div");
+                    bandCell.className = "cell header-cell";
+                    bandCell.textContent = `${band}m`;
+                    header.appendChild(bandCell);
+                });
+
+                data.zones.forEach(zone => {
+                    const zoneCell = document.createElement("div");
+                    zoneCell.textContent = zone.label;
+                    zoneCell.className = "cell zone-cell";
+                    zoneCell.dataset.zoneName = zone.name || "Unknown Zone";
+                    body.appendChild(zoneCell);
+
+                    data.band_order.forEach(band => {
+                        const cellData = zone.bands[band];
+                        const cell = document.createElement("div");
+                        cell.className = "cell";
+                        if (cellData && cellData.count > 0) {
+                            cell.style.background = snrToColor(cellData.median, cellData.count);
+                            cell.dataset.zone = zone.zone;
+                            cell.dataset.band = band;
+                            cell.classList.add("cell-tooltip");
+                            const spark = renderSparkline(cellData.sparkline, cellData.slope);
+                            cell.innerHTML = `
+                                <div class="cell-content">
+                                    ${spark}
+                                    <span>${formatSNR(cellData.median, cellData.q1, cellData.q3)}</span>
+                                    <span class="count-text">(${cellData.count})</span>
+                                </div>
+                            `;
+                        }
+                        body.appendChild(cell);
+                    });
+                });
+            };
+
+            const applyTooltips = (data) => {
+                const zoneMap = new Map(data.zones.map(z => [String(z.zone), z]));
+
+                tippy(".cell-tooltip", {
+                    content(reference) {
+                        const zoneId = reference.dataset.zone;
+                        const band = reference.dataset.band;
+                        const zone = zoneMap.get(zoneId);
+                        if (!zone || !zone.bands[band]) return "No data";
+                        const stations = zone.bands[band].stations || [];
+                        if (stations.length === 0) return "No stations";
+                        return `<div class="station-list">${stations.map(s => `<div>${escapeHtml(s)}</div>`).join("")}</div>`;
+                    },
+                    allowHTML: true,
+                    maxWidth: "none",
+                    interactive: true,
+                    animation: "scale",
+                    placement: "top",
+                    theme: "light",
+                    appendTo: () => document.body,
+                });
+
+                tippy(".zone-cell", {
+                    content(reference) {
+                        return reference.dataset.zoneName || "Unknown Zone";
+                    },
+                    allowHTML: false,
+                    maxWidth: 350,
+                    interactive: false,
+                    animation: "scale",
+                    placement: "right",
+                    theme: "light",
+                    appendTo: () => document.body,
+                });
+            };
+
+            const adjustRowHeight = (rowCount) => {
+                const panel = document.querySelector(".panel");
+                const gridWrap = document.querySelector(".grid-wrap");
+                const header = document.querySelector(".grid.header");
+                const body = document.querySelector(".grid.body");
+                const legend = document.querySelector(".legend");
+                const footer = document.querySelector(".footer");
+                if (!panel || !gridWrap || !header || !body || !rowCount) return;
+                const padY = rowCount >= 40 ? 1 : 2;
+                const padX = rowCount >= 40 ? 2 : 3;
+                const panelStyle = getComputedStyle(panel);
+                const panelPadding =
+                    parseFloat(panelStyle.paddingTop) + parseFloat(panelStyle.paddingBottom);
+                const legendHeight = legend ? legend.offsetHeight : 0;
+                const footerHeight = footer ? footer.offsetHeight : 0;
+                const available =
+                    panel.clientHeight - legendHeight - footerHeight - panelPadding - 4;
+                gridWrap.style.height = `${Math.max(0, available)}px`;
+                const headerHeight = header.offsetHeight || 20;
+                const bodyAvailable = available - headerHeight - 2;
+                body.style.height = `${Math.max(0, available - headerHeight)}px`;
+                const minRow = 8;
+                const maxRow = 24;
+                const height = Math.max(
+                    minRow,
+                    Math.min(maxRow, Math.floor(bodyAvailable / rowCount))
+                );
+                const scale = height / 18;
+                const fontSize = Math.max(0.56, 0.72 * scale);
+                const countSize = Math.max(0.5, 0.55 * scale);
+                const iqrSize = Math.max(0.5, 0.55 * scale);
+                const sparkW = Math.max(20, Math.round(28 * scale));
+                const sparkH = Math.max(9, Math.round(12 * scale));
+                const lineHeight = Math.max(1, 1.1 * scale);
+                const headerRowHeight = Math.max(16, Math.min(26, Math.round(height + 6)));
+                document.documentElement.style.setProperty("--cell-pad-y", `${padY}px`);
+                document.documentElement.style.setProperty("--cell-pad-x", `${padX}px`);
+                document.documentElement.style.setProperty("--row-height", `${height}px`);
+                document.documentElement.style.setProperty("--header-height", `${headerRowHeight}px`);
+                document.documentElement.style.setProperty("--cell-font-size", `${fontSize.toFixed(2)}rem`);
+                document.documentElement.style.setProperty("--cell-line-height", `${lineHeight.toFixed(2)}`);
+                document.documentElement.style.setProperty("--count-font-size", `${countSize.toFixed(2)}rem`);
+                document.documentElement.style.setProperty("--iqr-font-size", `${iqrSize.toFixed(2)}rem`);
+                document.documentElement.style.setProperty("--sparkline-width", `${sparkW}px`);
+                document.documentElement.style.setProperty("--sparkline-height", `${sparkH}px`);
+            };
+
+            fetch(DATA_URL, { cache: "no-store" })
+                .then(response => response.json())
+                .then(data => {
+                    const meta = document.getElementById("meta");
+                    meta.textContent = `Last ${data.span_minutes} minutes · Updated ${data.generated_at}`;
+                    renderLegend();
+                    buildTable(data);
+                    applyTooltips(data);
+                    const applySizing = () => adjustRowHeight(data.zones.length);
+                    requestAnimationFrame(applySizing);
+                    setTimeout(applySizing, 200);
+                    if (document.fonts && document.fonts.ready) {
+                        document.fonts.ready.then(applySizing);
+                    }
+                    window.addEventListener("resize", applySizing);
+                    if (!resizeObserver) {
+                        resizeObserver = new ResizeObserver(applySizing);
+                        resizeObserver.observe(document.querySelector(".panel"));
+                    }
+                })
+                .catch(err => {
+                    const meta = document.getElementById("meta");
+                    meta.textContent = "Failed to load data.";
+                    console.error(err);
+                });
+        </script>
+    </body>
+    </html>

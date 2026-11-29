@@ -1,3 +1,5 @@
+from pathlib import Path
+import re
 import time
 import datetime as dt
 from datetime import datetime, timedelta
@@ -6,14 +8,12 @@ import argparse
 import boto3
 from botocore.exceptions import NoCredentialsError, PartialCredentialsError
 import requests
-import xml.etree.ElementTree as ET
 import os
 import htmlmin
 import sqlite3
 import numpy as np
 import html
 import json
-from matplotlib.colors import LinearSegmentedColormap
 from scipy.stats import linregress
 
 pd.set_option('display.max_columns', None)
@@ -25,32 +25,6 @@ ASSET_SOURCES = {
     "tippy-bundle.umd.min.js": "https://unpkg.com/tippy.js@6.3.7/dist/tippy-bundle.umd.min.js",
     "tippy-scale.css": "https://unpkg.com/tippy.js@6.3.7/animations/scale.css",
 }
-
-parser = argparse.ArgumentParser(description='Analyze SNR and generate HTML report.')
-parser.add_argument("-f", "--frequency", help="Specify how often data is collected (in minutes). Default = 1",
-                    type=float, default=1)
-parser.add_argument("-l", "--lower",
-                    help="Specify the lower end of the data count threshold (empty square). Default = 5",
-                    type=int, default=5)
-parser.add_argument("-u", "--upper",
-                    help="Specify the upper end of the data count threshold (filled square). Default = 10",
-                    type=int, default=10)
-parser.add_argument("-r", "--range", type=float, default=0.25,
-                    help="Specify # of hours of data from current time to analyze. Default = 0.25")
-parser.add_argument("-o", "--output-folder", help="Specify the local folder to save the index.html file.",
-                    default="local_html")
-parser.add_argument("--use-s3", action="store_true", help="Enable uploading to S3")
-parser.add_argument("-d", "--debug", action="store_true", help="Enable debugging output")
-parser.add_argument("--include-solar-data", action="store_true", help="Include fetching and presenting solar data")
-args = parser.parse_args()
-frequency = args.frequency
-sparse = args.lower
-busy = args.upper
-span = args.range
-output_folder = args.output_folder
-use_s3 = args.use_s3
-debug = args.debug
-include_solar_data = args.include_solar_data
 
 #band_order = ['160', '80', '40', '30', '20', '17', '15', '12', '10', '6']
 band_order = ['160', '80', '40', '20', '15', '10']
@@ -118,7 +92,7 @@ def upload_file_to_s3(file_name, bucket_name, acc_key, sec_key):
         'aws_secret_access_key': sec_key
     }
     s3_client = boto3.client('s3', **creds)
-    obj_name = 'index.html'
+    obj_name = os.path.basename(file_name)
 
     try:
         s3_client.upload_file(file_name, bucket_name, obj_name, ExtraArgs={'ContentType':'text/html; charset=utf-8'})
@@ -133,129 +107,6 @@ def upload_file_to_s3(file_name, bucket_name, acc_key, sec_key):
     except Exception as e:
         print(f"An error occurred: {e}")
     quit(1)
-
-def to_superscript(n):
-    mapping = {
-        '-': '⁻', '0': '⁰', '1': '¹', '2': '²', '3': '³',
-        '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹'
-    }
-    return ''.join(mapping.get(ch, ch) for ch in str(n))
-
-def to_subscript(n):
-    mapping = {
-        '-': '₋', '0': '₀', '1': '₁', '2': '₂', '3': '₃',
-        '4': '₄', '5': '₅', '6': '₆', '7': '₇', '8': '₈', '9': '₉'
-    }
-    return ''.join(mapping.get(ch, ch) for ch in str(n))
-
-def reformat_table(table):
-    """
-    Reformats the pivot table with improved zone tooltips.
-    Ensures the returned DataFrame has a standard 0-based index.
-    """
-    try:
-        # Create a base DataFrame with all zones (1-40)
-        all_zones_df = pd.DataFrame({'zone': range(1, 41)})
-        
-        if table is None or table.empty:
-            # Create zone_display with improved tooltip structure
-            all_zones_df['zone_display'] = all_zones_df['zone'].apply(
-                lambda x: f'<div class="zone-tooltip" style="display: inline-block; width: 100%; text-align: center; cursor: help;" title="{zone_name_map.get(int(x), "Unknown Zone")}">{str(int(x)).zfill(2)}</div>'
-            )
-            for band in band_order:
-                all_zones_df[band] = ''
-            # Reset index here to ensure 0-39 index
-            return all_zones_df.reset_index(drop=True) 
-
-        # Flatten the pivot table (which might have zone index 1-40)
-        flattened = table.reset_index()
-        
-        # Merge with all_zones_df to ensure all zones are present
-        flattened = pd.merge(all_zones_df, flattened, on='zone', how='left')
-        
-        # Create zone_display with improved tooltip structure
-        flattened['zone_display'] = flattened['zone'].apply(
-            lambda x: f'<div class="zone-tooltip" style="display: inline-block; width: 100%; text-align: center; cursor: help;" title="{zone_name_map.get(int(x), "Unknown Zone")}">{str(int(x)).zfill(2)}</div>'
-        )
-        
-        # Sort by zone and reset index to ensure 0-39 index
-        flattened = flattened.sort_values(by='zone').reset_index(drop=True) 
-        
-        # Ensure all band columns exist
-        for band in band_order:
-            if band not in flattened.columns:
-                flattened[band] = ''
-        
-        # Select and order columns
-        columns = ['zone', 'zone_display'] + band_order
-        flattened = flattened[columns]
-        
-        # Fill NaN values with empty strings
-        flattened = flattened.fillna('')
-        
-        return flattened # Returns DataFrame with index 0-39
-    except Exception as e:
-        print(f"Error in reformat_table: {str(e)}")
-        # Return a default structure in case of error, ensuring 0-39 index
-        all_zones_df = pd.DataFrame({'zone': range(1, 41)})
-        all_zones_df['zone_display'] = all_zones_df['zone'].apply(
-            lambda x: f'<div class="zone-tooltip" style="display: inline-block; width: 100%; text-align: center; cursor: help;" title="Error">{str(int(x)).zfill(2)}</div>'
-        )
-        for band in band_order:
-             all_zones_df[band] = ''
-        return all_zones_df.reset_index(drop=True) # Ensure 0-39 index on error return
-      
-def delete_old(df, time_hours):
-    """
-    Deletes entries older than the specified time range from the dataframe.
-    """
-    day_ago = datetime.now(dt.timezone.utc) - timedelta(hours=time_hours)
-    df = df[df['timestamp'] >= day_ago].reset_index(drop=True)
-    return df
-
-def slope_to_unicode(slope):
-    """
-    Converts a slope value to a corresponding Unicode character.
-    """
-    if pd.isna(slope): # Handle NaN slope explicitly
-        return ''
-    elif -0.1 <= slope <= 0.1:
-        return '\u21D4'  # ⇔
-    elif 0.1 < slope <= 0.3:
-        return '\u21D7'  # ⇗
-    elif slope > 0.3:
-        return '\u21D1'  # ⇑
-    elif -0.3 <= slope < -0.1:
-        return '\u21D8'  # ⇘
-    elif slope < -0.3:
-        return '\u21D3'  # ⇓
-    else:
-        return '' # Should not happen if NaN is handled
-
-def compute_slope(df, zone, band):
-    """
-    Computes the slope of SNR over time for a given zone and band.
-    """
-    relevant_spots = df[(df['zone'] == zone) & (df['band'] == band)].copy()
-
-    if len(relevant_spots) < 2:
-        return np.nan
-
-    relevant_spots.loc[:, 'minute'] = relevant_spots['timestamp'].dt.floor('min')
-    avg_per_minute = relevant_spots.groupby('minute')['snr'].mean().reset_index()
-
-    if len(avg_per_minute) < 2:
-        return np.nan
-
-    time_values = avg_per_minute['minute'].astype(np.int64) // 1e9 / 60
-    snr_values = avg_per_minute['snr']
-
-    try:
-        slope, _, _, _, _ = linregress(time_values, snr_values)
-        return slope
-    except Exception as e:
-        print(f"Error calculating slope: {e}")
-        return np.nan
 
 def compute_ema_slope(df, zone, band, span_minutes=5):
     """
@@ -295,713 +146,13 @@ def compute_ema_slope(df, zone, band, span_minutes=5):
         print(f"Error calculating EMA slope: {e}")
         return np.nan, ema_snr # Return NaN slope but still return EMA data
 
-def generate_sparkline_svg(data, trend_slope, width=30, height=15, stroke_width=1, default_color='black'):
-    """
-    Generates an SVG sparkline from a pandas Series of data, coloring the last segment based on trend.
-    """
-    if data.empty or len(data) < 2:
-        return ""
-
-    y = data.dropna().values # Drop NaN values before plotting
-    if len(y) < 2:
-        return ""
-        
-    x = np.arange(len(y))
-
-    # Normalize data
-    min_y, max_y = np.min(y), np.max(y)
-    range_y = max_y - min_y if max_y > min_y else 1
-    # Add small epsilon to prevent division by zero if range_y is 0
-    range_y = range_y if range_y > 1e-9 else 1 
-    norm_y = (y - min_y) / range_y * (height - stroke_width * 2) + stroke_width
-
-    min_x, max_x = np.min(x), np.max(x)
-    range_x = max_x - min_x if max_x > min_x else 1
-    # Add small epsilon to prevent division by zero if range_x is 0
-    range_x = range_x if range_x > 1e-9 else 1
-    norm_x = (x - min_x) / range_x * (width - stroke_width * 2) + stroke_width
-
-    # Determine trend color
-    if pd.isna(trend_slope) or (-0.1 <= trend_slope <= 0.1):
-        trend_color = default_color  # black or grey for stable/NaN
-    elif trend_slope > 0.1:
-        trend_color = '#28a745'  # green
-    else: # slope < -0.1
-        trend_color = '#dc3545'  # red
-
-    # Create points strings
-    all_points = " ".join([f"{px:.2f},{height - py:.2f}" for px, py in zip(norm_x, norm_y)])
-    main_points = " ".join([f"{px:.2f},{height - py:.2f}" for px, py in zip(norm_x[:-1], norm_y[:-1])]) # All except last point
-    last_segment_points = " ".join([f"{px:.2f},{height - py:.2f}" for px, py in zip(norm_x[-2:], norm_y[-2:])]) # Last two points
-
-    # Generate SVG with two polylines
-    svg_content = f'<polyline points="{main_points}" fill="none" stroke="{default_color}" stroke-width="{stroke_width}"/>'
-    svg_content += f'<polyline points="{last_segment_points}" fill="none" stroke="{trend_color}" stroke-width="{stroke_width}"/>'
-    
-    return f'<svg width="{width}" height="{height}" style="vertical-align: middle; margin-right: 3px;">{svg_content}</svg>'
-
-
-def get_intensity(count, max_count=1000):
-    """
-    Calculate color intensity using exponential scaling.
-    """
-    min_intensity = 0.2
-    max_additional = 0.8
-    a = 5.0 / max_count
-    intensity = min_intensity + max_additional * (1 - np.exp(-a * count))
-    return intensity
-
-def hsl_to_rgb(h, s, l):
-    """
-    Convert HSL to RGB values.
-    """
-    if s == 0:
-        return (l, l, l)
-    
-    def hue_to_rgb(p, q, t):
-        if t < 0:
-            t += 1
-        if t > 1:
-            t -= 1
-        if t < 1/6:
-            return p + (q - p) * 6 * t
-        if t < 1/2:
-            return q
-        if t < 2/3:
-            return p + (q - p) * (2/3 - t) * 6
-        return p
-
-    q = l * (1 + s) if l < 0.5 else l + s - l * s
-    p = 2 * l - q
-
-    r = hue_to_rgb(p, q, h + 1/3)
-    g = hue_to_rgb(p, q, h)
-    b = hue_to_rgb(p, q, h - 1/3)
-
-    return (r, g, b)
-
-def snr_to_color(val, count):
-    """
-    Convert SNR value and station count to color.
-    """
-    if pd.isna(val) or val == ' ':
-        return 'background-color: #ffffff; padding: 1px 2px;'
-    
-    try:
-        val = float(val)
-        # Base color selection based on SNR
-        if val >= 0:
-            hue = 120  # green
-        elif val >= -10:
-            hue = 90   # yellow-green
-        elif val >= -15:
-            hue = 200  # blue
-        else:
-            hue = 220  # dark blue
-                
-        # Get intensity based on station count
-        intensity = get_intensity(count)
-            
-        # Adjust lightness to avoid too dark colors
-        sat = 0.8  # 80% saturation
-        min_lightness = 0.3  # Minimum lightness (30%)
-        max_lightness = 0.7  # Maximum lightness (70%)
-        lightness = min_lightness + intensity * (max_lightness - min_lightness)
-            
-        # Convert HSL to RGB
-        rgb_color = hsl_to_rgb(hue/360, sat, lightness)
-        hex_color = '#{:02x}{:02x}{:02x}'.format(*[int(x * 255) for x in rgb_color])
-            
-        return f'background-color: {hex_color}; padding: 1px 2px; text-align: center; font-size: 0.85rem;'
-    except ValueError:
-        return 'background-color: #ffffff; padding: 1px 2px;'
-
-
-def combine_snr_count(zone, band, median_snr, q1_snr, q3_snr, count, ema_slope, sparkline_svg, df, row_index):
-    """
-    Combines SNR stats (Median, IQR), count, and sparkline (with embedded trend) for table cell display.
-    """
-    try:
-        # Format Median and IQR
-        if pd.isna(median_snr):
-            snr_display = "N/A"
-        else:
-            median_snr_int = int(round(median_snr))
-            if pd.isna(q1_snr) or pd.isna(q3_snr):
-                snr_display = f"{median_snr_int}"
-            else:
-                q1_int = int(round(q1_snr))
-                q3_int = int(round(q3_snr))
-                # Use Unicode superscript and subscript with the Unicode fraction slash (⁄)
-                snr_display = f"{median_snr_int} <span class='iqr-text'>{to_superscript(q1_int)}⁄{to_subscript(q3_int)}</span>"
-
-        # Format count
-        count_display = f'<span class="count-text">({count})</span>'
-
-        # Combine SNR and count display
-        display_text = f"{snr_display} {count_display}"
-
-        # Combine sparkline and text
-        if count > 0:
-             cell_content = f'{sparkline_svg}{display_text}'
-        else:
-             cell_content = "" # Empty if no count
-
-        # Generate tooltip content (spotted stations) - only if count > 0
-        tooltip_data = None
-        if count > 0:
-            relevant_spots = df[(df['zone'] == zone) & (df['band'] == band)].copy()
-            unique_stations = sorted(set(relevant_spots['spotted_station']))
-            
-            tooltip_id = f"tooltip_{row_index}_{band}" # Use row_index (0-39) for unique tooltip ID
-            tooltip_content_html = '<div class="station-list">'
-            for station in unique_stations:
-                display_station = station.replace('.', '/') # Keep existing logic
-                tooltip_content_html += f'<div>{html.escape(display_station)}</div>'
-            tooltip_content_html += '</div>'
-            tooltip_data = (tooltip_id, tooltip_content_html)
-
-            # Wrap cell content in tooltip span if there's tooltip data
-            cell_content = f'<span class="tooltip" data-tooltip-content="#{tooltip_id}">{cell_content}</span>'
-
-        return cell_content, tooltip_data
-
-    except Exception as e:
-        print(f"Error processing zone {zone} and band {band}: {str(e)}")
-        return "", None
-
-def generate_empty_cell_style(total_zones=40):
-    """Generate CSS for empty cells for all zones"""
-    empty_cell_styles = []
-    for i in range(total_zones):
-        for band in band_order:
-            empty_cell_styles.append(f"""
-            #T_table_row{i}_col{band} {{
-                background-color: #ffffff;
-                text-align: center;
-            }}
-            """)
-    return "\n".join(empty_cell_styles)
-
-def generate_html_template(data_url, asset_urls):
-    """
-    Generates HTML shell that renders the UI client-side from JSON data.
-    """
-    template = """
-    <!DOCTYPE html>
-    <html lang="en">
-    <head>
-        <meta charset="UTF-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <meta http-equiv="refresh" content="60">
-        <title>Hamradio SNR Overview</title>
-        <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
-        <link rel="stylesheet" href="__TOOLTIP_CSS__">
-        <style>
-            :root {
-                --bg: #f5f0e8;
-                --bg-deep: #efe7da;
-                --ink: #1f1b16;
-                --muted: #6e6358;
-                --accent: #0a8f95;
-                --grid: #e5dccd;
-                --card: rgba(255, 255, 255, 0.8);
-                --shadow: 0 16px 40px rgba(24, 18, 12, 0.15);
-                --row-height: 18px;
-                --header-height: 22px;
-                --zone-width: 36px;
-                --cell-font-size: 0.72rem;
-                --cell-line-height: 1.1;
-                --cell-pad-y: 1px;
-                --cell-pad-x: 3px;
-                --count-font-size: 0.55rem;
-                --iqr-font-size: 0.55rem;
-                --sparkline-width: 28px;
-                --sparkline-height: 12px;
-            }
-
-            * {
-                box-sizing: border-box;
-            }
-
-            body {
-                margin: 0;
-                font-family: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
-                background:
-                    radial-gradient(circle at 20% 15%, rgba(10, 143, 149, 0.14), transparent 50%),
-                    radial-gradient(circle at 80% 10%, rgba(175, 126, 59, 0.18), transparent 55%),
-                    linear-gradient(180deg, var(--bg) 0%, var(--bg-deep) 100%);
-                color: var(--ink);
-                min-height: 100vh;
-            }
-
-            .page {
-                max-width: 1280px;
-                margin: 0 auto;
-                padding: 6px 10px 10px;
-                height: 100vh;
-                display: flex;
-                flex-direction: column;
-            }
-
-            .hero {
-                display: flex;
-                flex-wrap: wrap;
-                gap: 4px 10px;
-                align-items: baseline;
-                margin-bottom: 4px;
-            }
-
-            .hero h1 {
-                font-family: "Fraunces", serif;
-                font-size: clamp(1rem, 1.6vw, 1.4rem);
-                letter-spacing: 0.01em;
-                margin: 0;
-                line-height: 1.1;
-            }
-
-            .hero .meta {
-                font-size: 0.68rem;
-                color: var(--muted);
-                line-height: 1.1;
-            }
-
-            .panel {
-                background: var(--card);
-                border: 1px solid rgba(31, 27, 22, 0.08);
-                border-radius: 14px;
-                padding: 6px;
-                box-shadow: var(--shadow);
-                backdrop-filter: blur(6px);
-                display: flex;
-                flex-direction: column;
-                flex: 1;
-                min-height: 0;
-            }
-
-            .grid-wrap {
-                overflow-x: auto;
-                overflow-y: hidden;
-                border-radius: 12px;
-                border: 1px solid var(--grid);
-                background: white;
-                flex: 1;
-                min-height: 0;
-                display: flex;
-                flex-direction: column;
-            }
-
-            .grid {
-                display: grid;
-                min-width: 720px;
-                font-size: var(--cell-font-size);
-                line-height: var(--cell-line-height);
-            }
-
-            .grid.header {
-                grid-auto-rows: var(--header-height, 22px);
-            }
-
-            .grid.body {
-                grid-auto-rows: var(--row-height);
-                flex: 1;
-                min-height: 0;
-                background: repeating-linear-gradient(
-                    180deg,
-                    rgba(15, 12, 9, 0.02) 0,
-                    rgba(15, 12, 9, 0.02) var(--row-height),
-                    transparent var(--row-height),
-                    transparent calc(var(--row-height) * 2)
-                );
-            }
-
-            .cell {
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                padding: var(--cell-pad-y) var(--cell-pad-x);
-                white-space: nowrap;
-                outline: 1px solid var(--grid);
-                outline-offset: -1px;
-                position: relative;
-                cursor: pointer;
-            }
-
-            .grid.header .cell {
-                font-weight: 600;
-                background: rgba(255, 255, 255, 0.96);
-                cursor: default;
-            }
-
-            .grid.body .cell {
-                height: var(--row-height);
-                overflow: hidden;
-            }
-
-            .zone-cell {
-                font-weight: 600;
-                color: var(--ink);
-                cursor: help;
-            }
-
-            .cell-content {
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                gap: 4px;
-                height: 100%;
-            }
-
-            .cell-content svg {
-                width: var(--sparkline-width);
-                height: var(--sparkline-height);
-            }
-
-            .count-text {
-                font-size: var(--count-font-size);
-                color: rgba(31, 27, 22, 0.6);
-            }
-
-            .iqr-text {
-                font-size: var(--iqr-font-size);
-                color: rgba(31, 27, 22, 0.55);
-            }
-
-            .legend {
-                display: flex;
-                flex-wrap: wrap;
-                gap: 6px 10px;
-                font-size: 0.65rem;
-                color: var(--muted);
-                margin-top: 4px;
-                align-items: center;
-            }
-
-            .legend .swatch {
-                width: 14px;
-                height: 14px;
-                border-radius: 3px;
-                border: 1px solid rgba(0, 0, 0, 0.1);
-            }
-
-            .station-list {
-                display: inline-grid;
-                grid-template-columns: repeat(4, minmax(70px, max-content));
-                gap: 4px;
-                padding: 8px;
-                background: #f0f6f7;
-                color: #222;
-                width: fit-content;
-                max-width: 100%;
-            }
-
-            .station-list div {
-                padding: 2px 4px;
-                white-space: nowrap;
-                overflow: hidden;
-                text-overflow: ellipsis;
-            }
-
-            .footer {
-                margin-top: 4px;
-                text-align: center;
-                font-size: 0.65rem;
-                color: var(--muted);
-            }
-        </style>
-    </head>
-    <body>
-        <div class="page">
-            <div class="hero">
-                <h1>Hamradio SNR Overview</h1>
-                <div class="meta" id="meta">Loading…</div>
-                <div class="meta" id="build">UI 2026.01.20.1</div>
-            </div>
-            <div class="panel">
-                <div class="grid-wrap">
-                    <div class="grid header" id="snr-header"></div>
-                    <div class="grid body" id="snr-body"></div>
-                </div>
-                <div class="legend" id="legend"></div>
-                <div class="footer">
-                    Make your own SNR overview: <a href="https://github.com/s53zo/Hamradio_copilot">github.com/s53zo/Hamradio_copilot</a>
-                </div>
-            </div>
-        </div>
-
-        <script src="__TOOLTIP_JS__"></script>
-        <script src="__TOOLTIP_LIB__"></script>
-        <script>
-            const DATA_URL = "__DATA_URL__";
-            let resizeObserver;
-
-            const escapeHtml = (value) => {
-                const div = document.createElement("div");
-                div.textContent = value;
-                return div.innerHTML;
-            };
-
-            const getIntensity = (count, maxCount = 1000) => {
-                const minIntensity = 0.2;
-                const maxAdditional = 0.8;
-                const a = 10.0 / maxCount;
-                return minIntensity + maxAdditional * (1 - Math.exp(-a * count));
-            };
-
-            const hslToRgb = (h, s, l) => {
-                if (s === 0) return [l, l, l];
-                const hueToRgb = (p, q, t) => {
-                    if (t < 0) t += 1;
-                    if (t > 1) t -= 1;
-                    if (t < 1/6) return p + (q - p) * 6 * t;
-                    if (t < 1/2) return q;
-                    if (t < 2/3) return p + (q - p) * (2/3 - t) * 6;
-                    return p;
-                };
-                const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
-                const p = 2 * l - q;
-                return [
-                    hueToRgb(p, q, h + 1/3),
-                    hueToRgb(p, q, h),
-                    hueToRgb(p, q, h - 1/3),
-                ];
-            };
-
-            const snrToColor = (snr, count) => {
-                if (snr === null || count === 0) return "#ffffff";
-                let hue = 120;
-                if (snr < -15) hue = 220;
-                else if (snr < -10) hue = 200;
-                else if (snr < 0) hue = 90;
-
-                const intensity = getIntensity(count);
-                const sat = 0.8;
-                const minLightness = 0.32;
-                const maxLightness = 0.7;
-                const lightness = minLightness + intensity * (maxLightness - minLightness);
-                const [r, g, b] = hslToRgb(hue / 360, sat, lightness);
-                return `rgb(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)})`;
-            };
-
-            const renderSparkline = (values, slope) => {
-                if (!values || values.length < 2) return "";
-                const width = 28;
-                const height = 12;
-                const strokeWidth = 1;
-                const minVal = Math.min(...values);
-                const maxVal = Math.max(...values);
-                const range = maxVal - minVal || 1;
-                const points = values.map((v, i) => {
-                    const x = (i / (values.length - 1)) * (width - strokeWidth * 2) + strokeWidth;
-                    const y = ((v - minVal) / range) * (height - strokeWidth * 2) + strokeWidth;
-                    return [x, height - y];
-                });
-                const mainPoints = points.slice(0, -1).map(p => p.join(",")).join(" ");
-                const lastPoints = points.slice(-2).map(p => p.join(",")).join(" ");
-                let trendColor = "#1f1b16";
-                if (slope !== null) {
-                    if (slope > 0.1) trendColor = "#1f9d55";
-                    else if (slope < -0.1) trendColor = "#c2410c";
-                }
-                return `
-                    <svg width="${width}" height="${height}" aria-hidden="true">
-                        <polyline points="${mainPoints}" fill="none" stroke="#1f1b16" stroke-width="${strokeWidth}"/>
-                        <polyline points="${lastPoints}" fill="none" stroke="${trendColor}" stroke-width="${strokeWidth}"/>
-                    </svg>
-                `;
-            };
-
-            const formatSNR = (median, q1, q3) => {
-                if (median === null) return "N/A";
-                const rounded = Math.round(median);
-                if (q1 === null || q3 === null) return `${rounded}`;
-                return `${rounded} <span class="iqr-text">${Math.round(q1)}⁄${Math.round(q3)}</span>`;
-            };
-
-            const renderLegend = () => {
-                const legend = document.getElementById("legend");
-                const items = [
-                    { label: "Strong (>= 0 dB)", snr: 0 },
-                    { label: "Moderate (-10 to 0 dB)", snr: -5 },
-                    { label: "Weak (-15 to -10 dB)", snr: -12 },
-                    { label: "Very weak (< -15 dB)", snr: -20 },
-                ];
-                legend.innerHTML = items.map(item => {
-                    const color = snrToColor(item.snr, 25);
-                    return `
-                        <span style="display:flex;align-items:center;gap:6px;">
-                            <span class="swatch" style="background:${color};"></span>
-                            ${item.label}
-                        </span>
-                    `;
-                }).join("");
-            };
-
-            const buildTable = (data) => {
-                const header = document.getElementById("snr-header");
-                const body = document.getElementById("snr-body");
-                const template = `var(--zone-width) repeat(${data.band_order.length}, minmax(0, 1fr))`;
-                header.style.gridTemplateColumns = template;
-                body.style.gridTemplateColumns = template;
-                header.innerHTML = "";
-                body.innerHTML = "";
-
-                const headerZone = document.createElement("div");
-                headerZone.className = "cell header-cell";
-                headerZone.textContent = "Zone";
-                header.appendChild(headerZone);
-
-                data.band_order.forEach(band => {
-                    const bandCell = document.createElement("div");
-                    bandCell.className = "cell header-cell";
-                    bandCell.textContent = `${band}m`;
-                    header.appendChild(bandCell);
-                });
-
-                data.zones.forEach(zone => {
-                    const zoneCell = document.createElement("div");
-                    zoneCell.textContent = zone.label;
-                    zoneCell.className = "cell zone-cell";
-                    zoneCell.dataset.zoneName = zone.name || "Unknown Zone";
-                    body.appendChild(zoneCell);
-
-                    data.band_order.forEach(band => {
-                        const cellData = zone.bands[band];
-                        const cell = document.createElement("div");
-                        cell.className = "cell";
-                        if (cellData && cellData.count > 0) {
-                            cell.style.background = snrToColor(cellData.median, cellData.count);
-                            cell.dataset.zone = zone.zone;
-                            cell.dataset.band = band;
-                            cell.classList.add("cell-tooltip");
-                            const spark = renderSparkline(cellData.sparkline, cellData.slope);
-                            cell.innerHTML = `
-                                <div class="cell-content">
-                                    ${spark}
-                                    <span>${formatSNR(cellData.median, cellData.q1, cellData.q3)}</span>
-                                    <span class="count-text">(${cellData.count})</span>
-                                </div>
-                            `;
-                        }
-                        body.appendChild(cell);
-                    });
-                });
-            };
-
-            const applyTooltips = (data) => {
-                const zoneMap = new Map(data.zones.map(z => [String(z.zone), z]));
-
-                tippy(".cell-tooltip", {
-                    content(reference) {
-                        const zoneId = reference.dataset.zone;
-                        const band = reference.dataset.band;
-                        const zone = zoneMap.get(zoneId);
-                        if (!zone || !zone.bands[band]) return "No data";
-                        const stations = zone.bands[band].stations || [];
-                        if (stations.length === 0) return "No stations";
-                        return `<div class="station-list">${stations.map(s => `<div>${escapeHtml(s)}</div>`).join("")}</div>`;
-                    },
-                    allowHTML: true,
-                    maxWidth: "none",
-                    interactive: true,
-                    animation: "scale",
-                    placement: "top",
-                    theme: "light",
-                    appendTo: () => document.body,
-                });
-
-                tippy(".zone-cell", {
-                    content(reference) {
-                        return reference.dataset.zoneName || "Unknown Zone";
-                    },
-                    allowHTML: false,
-                    maxWidth: 350,
-                    interactive: false,
-                    animation: "scale",
-                    placement: "right",
-                    theme: "light",
-                    appendTo: () => document.body,
-                });
-            };
-
-            const adjustRowHeight = (rowCount) => {
-                const panel = document.querySelector(".panel");
-                const gridWrap = document.querySelector(".grid-wrap");
-                const header = document.querySelector(".grid.header");
-                const body = document.querySelector(".grid.body");
-                const legend = document.querySelector(".legend");
-                const footer = document.querySelector(".footer");
-                if (!panel || !gridWrap || !header || !body || !rowCount) return;
-                const padY = rowCount >= 40 ? 1 : 2;
-                const padX = rowCount >= 40 ? 2 : 3;
-                const panelStyle = getComputedStyle(panel);
-                const panelPadding =
-                    parseFloat(panelStyle.paddingTop) + parseFloat(panelStyle.paddingBottom);
-                const legendHeight = legend ? legend.offsetHeight : 0;
-                const footerHeight = footer ? footer.offsetHeight : 0;
-                const available =
-                    panel.clientHeight - legendHeight - footerHeight - panelPadding - 4;
-                gridWrap.style.height = `${Math.max(0, available)}px`;
-                const headerHeight = header.offsetHeight || 20;
-                const bodyAvailable = available - headerHeight - 2;
-                body.style.height = `${Math.max(0, available - headerHeight)}px`;
-                const minRow = 8;
-                const maxRow = 24;
-                const height = Math.max(
-                    minRow,
-                    Math.min(maxRow, Math.floor(bodyAvailable / rowCount))
-                );
-                const scale = height / 18;
-                const fontSize = Math.max(0.56, 0.72 * scale);
-                const countSize = Math.max(0.5, 0.55 * scale);
-                const iqrSize = Math.max(0.5, 0.55 * scale);
-                const sparkW = Math.max(20, Math.round(28 * scale));
-                const sparkH = Math.max(9, Math.round(12 * scale));
-                const lineHeight = Math.max(1, 1.1 * scale);
-                const headerRowHeight = Math.max(16, Math.min(26, Math.round(height + 6)));
-                document.documentElement.style.setProperty("--cell-pad-y", `${padY}px`);
-                document.documentElement.style.setProperty("--cell-pad-x", `${padX}px`);
-                document.documentElement.style.setProperty("--row-height", `${height}px`);
-                document.documentElement.style.setProperty("--header-height", `${headerRowHeight}px`);
-                document.documentElement.style.setProperty("--cell-font-size", `${fontSize.toFixed(2)}rem`);
-                document.documentElement.style.setProperty("--cell-line-height", `${lineHeight.toFixed(2)}`);
-                document.documentElement.style.setProperty("--count-font-size", `${countSize.toFixed(2)}rem`);
-                document.documentElement.style.setProperty("--iqr-font-size", `${iqrSize.toFixed(2)}rem`);
-                document.documentElement.style.setProperty("--sparkline-width", `${sparkW}px`);
-                document.documentElement.style.setProperty("--sparkline-height", `${sparkH}px`);
-            };
-
-            fetch(DATA_URL, { cache: "no-store" })
-                .then(response => response.json())
-                .then(data => {
-                    const meta = document.getElementById("meta");
-                    meta.textContent = `Last ${data.span_minutes} minutes · Updated ${data.generated_at}`;
-                    renderLegend();
-                    buildTable(data);
-                    applyTooltips(data);
-                    const applySizing = () => adjustRowHeight(data.zones.length);
-                    requestAnimationFrame(applySizing);
-                    setTimeout(applySizing, 200);
-                    if (document.fonts && document.fonts.ready) {
-                        document.fonts.ready.then(applySizing);
-                    }
-                    window.addEventListener("resize", applySizing);
-                    if (!resizeObserver) {
-                        resizeObserver = new ResizeObserver(applySizing);
-                        resizeObserver.observe(document.querySelector(".panel"));
-                    }
-                })
-                .catch(err => {
-                    const meta = document.getElementById("meta");
-                    meta.textContent = "Failed to load data.";
-                    console.error(err);
-                });
-        </script>
-    </body>
-    </html>
-    """
+def generate_html_template(data_url, asset_urls, receiver=None):
+    template = Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8")
     return (
         template.replace("__DATA_URL__", data_url)
+        .replace("__TITLE__", html.escape(f"{receiver} SNR Report") if receiver else "Hamradio SNR Overview")
+        .replace("__PAGE_WIDTH__", "1200" if receiver else "1280")
+        .replace("__GRID_WIDTH__", "640" if receiver else "720")
         .replace("__TOOLTIP_CSS__", asset_urls["tooltip_css"])
         .replace("__TOOLTIP_JS__", asset_urls["tooltip_js"])
         .replace("__TOOLTIP_LIB__", asset_urls["tooltip_library"])
@@ -1042,7 +193,13 @@ def ensure_assets(output_folder):
         "tooltip_css": ASSET_SOURCES["tippy-scale.css"],
     }
 
-def run(access_key=None, secret_key=None, s3_buck=None, include_solar_data=False):
+def run(args, access_key=None, secret_key=None, s3_buck=None):
+    span = args.range
+    output_folder = args.output_folder
+    debug = args.debug
+    suffix = "_" + args.output_name if args.output_name else ""
+    html_filename = f"index{suffix}.html"
+    data_filename = f"data{suffix}.json"
     # Connect to the SQLite database
     conn = sqlite3.connect('callsigns.db', timeout=5)
     conn.execute("PRAGMA journal_mode=WAL")
@@ -1057,11 +214,16 @@ def run(access_key=None, secret_key=None, s3_buck=None, include_solar_data=False
     WHERE timestamp >= ?
     """
     
+    params = [min_ts]
+    if args.receiver:
+        query += " AND spotter = ?"
+        params.append(args.receiver)
+
     try:
         df = pd.read_sql_query(
             query,
             conn,
-            params=(min_ts,),
+            params=params,
             dtype={
                 'zone': 'Int64',
                 'band': 'str',
@@ -1078,6 +240,9 @@ def run(access_key=None, secret_key=None, s3_buck=None, include_solar_data=False
         return
     finally:
         conn.close()
+
+    if args.receiver and df.empty:
+        return
 
     if debug:
         print("Initial DataFrame:")
@@ -1182,7 +347,6 @@ def run(access_key=None, secret_key=None, s3_buck=None, include_solar_data=False
     }
 
     os.makedirs(output_folder, exist_ok=True)
-    data_filename = "data.json"
     with open(data_filename, "w", encoding="utf-8") as data_file:
         json.dump(data_payload, data_file, ensure_ascii=True)
     with open(os.path.join(output_folder, data_filename), "w", encoding="utf-8") as data_file:
@@ -1190,42 +354,60 @@ def run(access_key=None, secret_key=None, s3_buck=None, include_solar_data=False
 
     # Generate final HTML shell
     asset_urls = ensure_assets(output_folder)
-    final_html = generate_html_template(data_filename, asset_urls)
+    final_html = generate_html_template(data_filename, asset_urls, args.receiver)
 
     # Minify the HTML
     minified_html = htmlmin.minify(final_html, remove_empty_space=True, remove_comments=True)
 
     # Save files
-    with open("index.html", "w", encoding="utf-8") as text_file:
+    with open(html_filename, "w", encoding="utf-8") as text_file:
         text_file.write(minified_html)
 
     os.makedirs(output_folder, exist_ok=True)
-    local_file_path = os.path.join(output_folder, "index.html")
+    local_file_path = os.path.join(output_folder, html_filename)
     with open(local_file_path, "w", encoding="utf-8") as local_file:
         local_file.write(minified_html)
 
-    print(f"Table updated in index.html and saved to '{output_folder}' at {generated_at}")
+    print(f"Table updated in {html_filename} and saved to '{output_folder}' at {generated_at}")
     
-    if use_s3:
+    if args.use_s3:
         if not (access_key and secret_key and s3_buck):
             access_key = input("Enter your AWS Access Key ID: ")
             secret_key = input("Enter your AWS Secret Access Key: ")
             s3_buck = input("Enter the name of the S3 Bucket you'd like to write to: ")
-        upload_file_to_s3("index.html", s3_buck, access_key, secret_key)
+        upload_file_to_s3(html_filename, s3_buck, access_key, secret_key)
 
-if __name__ == '__main__':
-    time_to_wait = frequency * 60  # Time to wait in between re-running program
-
-    if use_s3:
-        credentials = get_aws_credentials()
-        aws_access_key = credentials['aws_access_key_id']
-        secret_access_key = credentials['aws_secret_access_key']
-        s3_bucket = credentials['s3_bucket']
-    else:
-        aws_access_key = None
-        secret_access_key = None
-        s3_bucket = None
-
+def main(default_receiver=None):
+    parser = argparse.ArgumentParser(description="Generate a rolling SNR dashboard.")
+    parser.add_argument("-f", "--frequency", type=float, default=1, help="Refresh interval in minutes")
+    parser.add_argument("-r", "--range", type=float, default=0.25, help="Observation window in hours")
+    parser.add_argument("-o", "--output-folder", default="local_html")
+    parser.add_argument("--receiver", default=default_receiver, help="Filter by receiver callsign")
+    parser.add_argument("--output-name", help="Suffix for index_NAME.html and data_NAME.json")
+    parser.add_argument("--once", action="store_true")
+    parser.add_argument("--use-s3", action="store_true")
+    parser.add_argument("-d", "--debug", action="store_true")
+    # Accept historical no-op switches used by older general-dashboard invocations.
+    parser.add_argument("-l", "--lower", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("-u", "--upper", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--include-solar-data", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.receiver:
+        args.receiver = args.receiver.upper()
+    if args.output_name is None and args.receiver:
+        args.output_name = re.sub(r"[^a-z0-9_-]", "_", args.receiver.lower())
+    if args.output_name and not re.fullmatch(r"[a-zA-Z0-9_-]+", args.output_name):
+        parser.error("--output-name accepts only letters, digits, underscores and hyphens")
+    if not all(np.isfinite(v) and v > 0 for v in (args.range, args.frequency)):
+        parser.error("--range and --frequency must be finite positive numbers")
+    credentials = get_aws_credentials() if args.use_s3 else {}
     while True:
-        run(aws_access_key, secret_access_key, s3_bucket, include_solar_data)
-        time.sleep(time_to_wait)
+        run(args, credentials.get("aws_access_key_id"), credentials.get("aws_secret_access_key"),
+            credentials.get("s3_bucket"))
+        if args.once:
+            break
+        time.sleep(args.frequency * 60)
+
+
+if __name__ == "__main__":
+    main()
