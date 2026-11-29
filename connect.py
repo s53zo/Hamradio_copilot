@@ -185,21 +185,14 @@ def login_to_server(s, login_callsign):
             return
 
 
-def reconnect(host, port, login_callsign, max_retries=10):
-    for attempt in range(max_retries):
-        try:
-            sock = socket.create_connection((host, port), timeout=10)
-            try:
-                login_to_server(sock, login_callsign)
-            except BaseException:
-                sock.close()
-                raise
-            return sock
-        except OSError:
-            if attempt + 1 == max_retries:
-                raise
-            logging.warning("DX cluster connection failed, retrying", exc_info=True)
-            time.sleep(min(60, 5 * 2 ** attempt))
+def open_telnet(host, port, login_callsign):
+    sock = socket.create_connection((host, port), timeout=10)
+    try:
+        login_to_server(sock, login_callsign)
+    except BaseException:
+        sock.close()
+        raise
+    return sock
 
 
 class SpotBatch:
@@ -241,7 +234,7 @@ def collect_telnet(batch, receiver_countries, resolve, host, port, login_callsig
                     stopped.wait(1)
                     continue
                 try:
-                    sock = reconnect(host, port, login_callsign, max_retries=1)
+                    sock = open_telnet(host, port, login_callsign)
                 except OSError as exc:
                     logging.warning("DX cluster connection failed: %s", exc)
                     retry_at = time.monotonic() + delay

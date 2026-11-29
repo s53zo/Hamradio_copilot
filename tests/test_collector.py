@@ -48,3 +48,16 @@ class BatchTests(unittest.TestCase):
             batch.flush(force=True)
             self.assertEqual(conn.execute("select count(*) from callsigns").fetchone()[0], 2)
         conn.close()
+
+
+class TelnetTests(unittest.TestCase):
+    def test_login_handles_split_prompt_and_peer_eof(self):
+        from unittest.mock import Mock
+        sock = Mock()
+        sock.recv.side_effect = [b"Please enter your ca", b"ll:"]
+        connect.login_to_server(sock, "S53M")
+        sock.sendall.assert_called_once_with(b"S53M\n")
+        sock.setblocking.assert_called_once_with(False)
+        sock.recv.side_effect = [b""]
+        with self.assertRaises(ConnectionError):
+            connect.login_to_server(sock, "S53M")
