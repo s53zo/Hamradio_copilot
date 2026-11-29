@@ -22,7 +22,7 @@ Open `/index.html` for all selected receivers or `/index_s53m.html` for S53M. Ea
 - The `-r` on **webSNR.py** sets hours of observations, and `-f` sets minutes between snapshots. Use `--once` for a single refresh or `--receiver S53M --output-name s53m` for a named view. Static files are published to the output directory and working directory. Only changed assets and HTML are rewritten.
 - Set `COPILOT_DB` to override the default `callsigns.db` for collection, rendering, maintenance and the slope tool.
 - For S3, use `--use-s3 --s3-bucket BUCKET` and configure Boto3 credentials, for example an instance role or AWS profile. The publisher writes local assets, JSON (for the dashboard), and HTML. The bucket can also be set through `COPILOT_S3_BUCKET`.
-- `analyzeSNR.py` produces the standalone legacy report with an optional `--include-solar-data` widget. Use a separate working and output directory to avoid overwriting the live dashboard. `slope.py` plots a selected zone and band's unsmoothed minute averages. `db_maintenance.py` performs optional index maintenance and VACUUM.
+- `analyzeSNR.py` produces the standalone legacy report with an optional `--include-solar-data` widget. Use a separate working and output directory to avoid overwriting the live dashboard. `slope.py` plots a selected zone and band's unsmoothed minute averages. `db_maintenance.py` performs optional index maintenance and VACUUM. Run scheduled maintenance as `hamradio-copilot` with `COPILOT_DB=/var/lib/hamradio-copilot/callsigns.db /usr/bin/python3 -IB /usr/local/lib/hamradio-copilot/db_maintenance.py`.
 
 ## Services
 
