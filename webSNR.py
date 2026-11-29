@@ -1,4 +1,4 @@
-from publication import atomic_write, ensure_assets, upload_html
+from publication import atomic_write, ensure_assets, S3Publisher
 from pathlib import Path
 import re
 import time
@@ -96,7 +96,7 @@ def generate_html_template(data_url, asset_urls, receiver=None):
         .replace("__TOOLTIP_LIB__", asset_urls["tooltip_library"])
     )
 
-def run(args):
+def run(args, publisher=None):
     span = args.range
     output_folder = args.output_folder
     debug = args.debug
@@ -214,8 +214,8 @@ def run(args):
 
     print(f"Table updated in {html_filename} and saved to '{output_folder}' at {generated_at}")
     
-    if args.use_s3:
-        upload_html(Path(output_folder) / html_filename, args.s3_bucket)
+    if publisher:
+        publisher.publish(output_folder, html_filename, data_filename)
 
 
 def main(default_receiver=None):
@@ -244,8 +244,9 @@ def main(default_receiver=None):
         parser.error("--range and --frequency must be finite positive numbers")
     if args.use_s3 and not args.s3_bucket:
         parser.error("--use-s3 requires --s3-bucket or COPILOT_S3_BUCKET")
+    publisher = S3Publisher(args.s3_bucket) if args.use_s3 else None
     while True:
-        run(args)
+        run(args, publisher)
         if args.once:
             break
         time.sleep(args.frequency * 60)

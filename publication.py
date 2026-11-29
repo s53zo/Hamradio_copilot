@@ -41,7 +41,29 @@ def ensure_assets(output_folder):
     return ASSETS
 
 
-def upload_html(path, bucket):
-    import boto3
-    boto3.client("s3").upload_file(str(path), bucket, path.name,
-                                   ExtraArgs={"ContentType": "text/html; charset=utf-8"})
+class S3Publisher:
+    def __init__(self, bucket, client=None):
+        if client is None:
+            import boto3
+            client = boto3.client("s3")
+        self.bucket = bucket
+        self.client = client
+        self.published = {}
+
+    def publish(self, folder, html_name, data_name=None):
+        # Publish dependencies before the shell that refers to them.
+        objects = list(ASSETS.values())
+        if data_name:
+            objects.append(data_name)
+        objects.append(html_name)
+        for key in objects:
+            path = Path(folder) / key
+            content = path.read_bytes()
+            if key != data_name and self.published.get(key) == content:
+                continue
+            content_type = {".html": "text/html; charset=utf-8", ".css": "text/css",
+                            ".js": "application/javascript", ".json": "application/json"}[path.suffix]
+            self.client.put_object(Bucket=self.bucket, Key=key, Body=content,
+                                   ContentType=content_type, CacheControl="no-cache")
+            if key != data_name:
+                self.published[key] = content

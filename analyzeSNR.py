@@ -1,5 +1,5 @@
 from pathlib import Path
-from publication import atomic_write, ensure_assets, upload_html
+from publication import atomic_write, ensure_assets, S3Publisher
 import time
 import datetime as dt
 from datetime import datetime, timedelta
@@ -378,7 +378,7 @@ def generate_html_template(table_html, tooltip_content_html, caption_string):
     </style>
     """
   
-def run(s3_bucket=None, include_solar_data=False):
+def run(publisher=None, include_solar_data=False):
     # Connect to the SQLite database
     conn = sqlite3.connect('callsigns.db', timeout=5)
     conn.execute("PRAGMA journal_mode=WAL")
@@ -881,8 +881,8 @@ def run(s3_bucket=None, include_solar_data=False):
 
     print(f"Table updated in index.html and saved to '{output_folder}' at {now}")
     
-    if use_s3:
-        upload_html(Path(output_folder) / "index.html", s3_bucket)
+    if publisher:
+        publisher.publish(output_folder, "index.html")
 
 
 if __name__ == '__main__':
@@ -891,7 +891,8 @@ if __name__ == '__main__':
     if use_s3 and not args.s3_bucket:
         parser.error("--use-s3 requires --s3-bucket or COPILOT_S3_BUCKET")
 
+    publisher = S3Publisher(args.s3_bucket) if use_s3 else None
     while True:
-        run(args.s3_bucket, include_solar_data)
+        run(publisher, include_solar_data)
         time.sleep(time_to_wait)
         
