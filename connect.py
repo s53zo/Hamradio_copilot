@@ -77,30 +77,16 @@ def search_list(call_sign, cty_list):
     Search through the cty.plist file to find CQZone and CountryCode information for the provided callsign.
     Uses a cache to avoid redundant lookups.
     """
-    original_call_sign = call_sign  # Keep the original callsign for reference
-    logging.debug(f"Searching for callsign '{call_sign}' in cty_list.")
+    if call_sign not in callsign_cache:
+        result = None
+        for length in range(len(call_sign), 0, -1):
+            info = cty_list.get(call_sign[:length])
+            if info and (length == len(call_sign) or not info.get("ExactCallsign")):
+                result = {"CQZone": info.get("CQZone"), "CountryCode": info.get("ADIF")}
+                break
+        callsign_cache[call_sign] = result
+    return callsign_cache[call_sign]
 
-    # Check if the callsign is in the cache
-    if original_call_sign in callsign_cache:
-        logging.debug(f"Found '{original_call_sign}' in cache.")
-        return callsign_cache[original_call_sign]
-
-    # If not in cache, perform the lookup
-    while len(call_sign) >= 1 and call_sign not in cty_list:
-        logging.debug(f"Callsign '{call_sign}' not found. Truncating last character.")
-        call_sign = call_sign[:-1]
-    if len(call_sign) == 0:
-        logging.debug(f"No matching callsign found for '{original_call_sign}'.")
-        callsign_cache[original_call_sign] = None  # Cache the negative result
-        return None
-    else:
-        info = cty_list[call_sign]
-        cq_zone = info.get("CQZone")
-        country_code = info.get("ADIF")
-        logging.debug(f"Found CQZone '{cq_zone}' and CountryCode '{country_code}' for callsign '{call_sign}'.")
-        # Cache the result
-        callsign_cache[original_call_sign] = {"CQZone": cq_zone, "CountryCode": country_code}
-        return callsign_cache[original_call_sign]
 
 def calculate_band(freq, is_telnet=True):
     """
