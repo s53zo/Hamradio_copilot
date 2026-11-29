@@ -1,112 +1,45 @@
-# Hamradio_copilot
+# Hamradio Copilot
 
-Developed on the base of idea by Rudy, N2WQ - TNX
+A rolling view of signal-to-noise reports heard by selected amateur radio receivers. Based on an idea by Rudy, N2WQ. Reception data comes from PSK Reporter by Philip Gladstone and its MQTT feed, or from a DX Cluster over Telnet. [Live dashboard](https://azure.s53m.com/copilot/) · [MQTT feed](https://www.mqtt.pskreporter.info/)
 
-See live demo for DXCC S5 (&around): https://azure.s53m.com/copilot/
+## Run locally
 
-## DX Cluster Data Analysis Scripts: Readme
+The collector needs the Country Files `cty.plist` callsign dictionary in its working directory. Set `COPILOT_CTY` to use another path. The dictionary's exact-only callsigns and longest valid prefixes determine the transmitting station's CQ zone. [Country Files](https://www.country-files.com/)
 
-This repository contains two Python scripts for working with DX Cluster data:
+Python 3.13 and the dependency versions in [requirements.txt](requirements.txt) were tested on Debian. Use the distro packages or install dependencies into a virtual environment. Start the following commands in separate terminals from the same working directory.
 
-  * **connect.py** - Connects to a DX Cluster server or PSK Reporter feed, collects spotted callsigns, and stores them in an SQLite database.
-  * **analyseSNR.py** - Analyzes SNR data from the SQLite database and generates an HTML report.
-
-### connect.py
-
-This script connects to a DX Cluster server via telnet, retrieves spotted callsign information, and stores it in a local SQLite database (`callsigns.db`). It filters the data based on the specified ITU Zone and enriches it with additional information like band and CQZone.
-
-Added option is to connect to PSK Reporter feed via MQTT instead of telnet connectiomn to RBN. See http://mqtt.pskreporter.info.
-
-**Features:**
-
-* Connects to the data feed.
-* Parses received data to extract callsign, frequency, mode, SNR, and spotter information using a regular expression.
-* Uses a cache to avoid redundant lookups for callsign details (CQZone and ITU Zone).
-* Calculates the band category based on the frequency.
-* Handles reconnection attempts with exponential backoff in case of connection issues.
-* Stores callsign information in an SQLite database with timestamps and spotter information.
-
-**Running the script:**
-
-```
-python connect.py -c telnet -l <your_callsign> -i <itu_zone> --address <dx_cluster_host> --port <dx_cluster_port> -d
-```
-For telnet:
-* `-c telnet`: Use telnet type conection
-* `-l <your_callsign>`: Specify your callsign for login.
-* `-i <itu_zone>`: Specify the ITU Zone to track (integer value).
-* `--address <dx_cluster_host>` (optional): Override the default DX Cluster host (telnet.reversebeacon.net).
-* `--port <dx_cluster_port>` (optional): Override the default DX Cluster port (7001).
-* `-d` (optional): Enable debug output.
-
-```
-python connect.py -c mqtt -r <comma-separated cty codes> -d
+```sh
+python3 connect.py -c mqtt -r 499,497,503,504,206,239
+python3 webSNR.py -r 0.25 -o html
+python3 webSNR_S53M.py -o html
+python3 -m http.server 8080 --directory html
 ```
 
-For MQTT:
-* `-c mqtt`: Use mqtt type conection
-* `-r country_code`: Specify the receiver country codes (ADIF codes) to track, comma-separated. e.g. -r 499,497,503,504,206,239
-* `-d` (optional): Enable debug output.
+Open `/index.html` for all selected receivers or `/index_s53m.html` for S53M. Each grid covers 40 transmitting CQ zones and six bands. Cells show median SNR, the 25th and 75th percentiles, distinct receiver–transmitter pairs, and a smoothed trend. The default window is 15 minutes. The writer retains an hour of reports in SQLite.
 
-Country code list available at https://www.adif.org/304/ADIF_304.htm#Country_Codes
+- The `-r` on **connect.py** selects receiver ADIF country codes. MQTT defaults to verified TLS on port 1884. Use `--mqtt-host` and `--mqtt-port` for another broker and `--mqtt-plaintext` for a plaintext connection.
+- To use Telnet, run `python3 connect.py -c telnet -l YOURCALL -r 499 --address telnet.reversebeacon.net --port 7001`. The collector reads CW, FT4, and FT8 DX lines.
+- The `-r` on **webSNR.py** sets hours of observations, and `-f` sets minutes between snapshots. Use `--once` for a single refresh or `--receiver S53M --output-name s53m` for a named view. Static files are published to the output directory and working directory. Only changed assets and HTML are rewritten.
+- Set `COPILOT_DB` to override the default `callsigns.db` for collection, rendering, maintenance and the slope tool.
+- For S3, use `--use-s3 --s3-bucket BUCKET` and configure Boto3 credentials, for example an instance role or AWS profile. The publisher writes local assets, JSON (for the dashboard), and HTML. The bucket can also be set through `COPILOT_S3_BUCKET`.
+- `analyzeSNR.py` produces the standalone legacy report with an optional `--include-solar-data` widget. Use a separate working and output directory to avoid overwriting the live dashboard. `slope.py` plots a selected zone and band's unsmoothed minute averages. `db_maintenance.py` performs optional index maintenance and VACUUM.
 
-**Dependencies:**
+## Services
 
-* Python 3
-* `sqlite3` library
-* `re` library
-* `logging` library
-* `argparse` library (optional, for command-line arguments)
-* `paho-mqtt` library
+The repository ships three systemd units. They use the system Python, an unprivileged `hamradio-copilot` account, root-owned programs in `/usr/local/lib/hamradio-copilot`, private state in `/var/lib/hamradio-copilot`, and static files in `/opt/hamradio-copilot/html`. Serve that last directory with your web server. The collector writes the database and the renderers open it read-only.
 
-**Note:**
+On a new installation, install the system Python dependencies and run the following from the checkout with a trusted `cty.plist` present.
 
-* The script expects a file named `cty.plist` to be present in the same directory. This file contains callsign information including ITU Zone data.
-
-Latest cty.plist available at: https://www.country-files.com (.plist is in XML format)
-
-### analyseSNR.py
-
-This script analyzes SNR data stored in the SQLite database (`callsigns.db`) generated by `connect.py`. It generates an HTML report summarizing the data with visualizations and statistics.
-
-**Features:**
-
-* Connects to the SQLite database and retrieves callsign data.
-* Filters data based on a specified time range.
-* Calculates statistics for SNR data per band and ITU Zone.
-* Creates a heatmap visualization of SNR distribution.
-* Generates an HTML report with the analysis results and visualizations.
-* Optionally fetches and integrates solar data from an external source (requires internet access).
-
-**Running the script:**
-
-```
-python analyseSNR.py [-f <frequency>] [-l <lower_threshold>] [-u <upper_threshold>] [-r <time_range>] [-o <output_folder>] [--use-s3] [-d] [--include-solar-data]
+```sh
+sudo ./deploy/install
+sudo systemctl enable --now hamradio-copilot.service hamradio-copilot-web.service hamradio-copilot-web-S53M.service
 ```
 
-* `-f <frequency>` (optional): Specify the frequency of data collection in minutes (default: 1 minute).
-* `-l <lower_threshold>` (optional): Define the lower threshold for data count visualization (empty square, default: 5).
-* `-u <upper_threshold>` (optional): Define the upper threshold for data count visualization (filled square, default: 10).
-* `-r <time_range>` (optional): Specify the number of hours of data to analyze from the current time (default: 0.25 hours).
-* `-o <output_folder>` (optional):  Specify the folder to save the generated `index.html` report (default: "local_html").
-* `--use-s3` (optional): Enable uploading the generated report to an S3 bucket (requires configuration).
-* `-d` (optional): Enable debug output.
-* `--include-solar-data` (optional): Include fetching and presenting solar data in the report.
+For an existing deployment, back up the installed unit files, stop the three old services, and take a SQLite backup of the rolling database, including committed WAL records. Install the new layout, restore the database as `/var/lib/hamradio-copilot/callsigns.db` owned by `hamradio-copilot` with mode 0640, then start the units. Check both JSON files' generation times and the latest database timestamp. The installer leaves restarts and database migration to the operator. Re-run it and restart the units when deploying subsequent changes.
 
-**Dependencies:**
+## Verification
 
-* Python 3
-* `pandas` library
-* `argparse` library
-* `boto3` library (optional, for S3 uploads)
-* `requests` library (optional, for external data fetching)
-* `xml.etree.ElementTree` library (optional, for XML parsing)
-* `os` library
-* `html` library
-* `sqlite3` library
-* `numpy` library (for numeric operations)
-* `matplotlib.colors` library (for custom colormap)
-
-**Note:**
-
-* None at the moment :)
+```sh
+python3 -m unittest discover -s tests -v
+systemd-analyze verify "$PWD"/hamradio-copilot*.service
+```

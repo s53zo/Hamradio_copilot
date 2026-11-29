@@ -1,0 +1,11 @@
+# Upstream equivalents of the versions verified with Python 3.13 on Debian.
+paho-mqtt==2.1.0
+pandas==2.2.3
+numpy==2.2.4
+scipy==1.15.3
+# Optional S3 publication
+boto3==1.37.9
+# Legacy analyzeSNR.py report and slope.py plot
+requests==2.32.3
+htmlmin==0.1.12
+matplotlib==3.10.1
