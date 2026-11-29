@@ -206,15 +206,16 @@ def run(args, access_key=None, secret_key=None, s3_buck=None):
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA busy_timeout=5000")
   
-    min_ts = datetime.now(dt.timezone.utc).timestamp() - (span * 3600)
+    now = datetime.now(dt.timezone.utc)
+    min_ts = now.timestamp() - (span * 3600)
     # Read data from the SQLite table `callsigns` into a pandas DataFrame
     query = """
     SELECT zone, band, CAST(snr AS FLOAT) as snr, timestamp, spotter, spotted_station
     FROM callsigns
-    WHERE timestamp >= ?
+    WHERE timestamp BETWEEN ? AND ?
     """
     
-    params = [min_ts]
+    params = [min_ts, now.timestamp()]
     if args.receiver:
         query += " AND spotter = ?"
         params.append(args.receiver)
@@ -240,9 +241,6 @@ def run(args, access_key=None, secret_key=None, s3_buck=None):
         return
     finally:
         conn.close()
-
-    if args.receiver and df.empty:
-        return
 
     if debug:
         print("Initial DataFrame:")
@@ -338,9 +336,11 @@ def run(args, access_key=None, secret_key=None, s3_buck=None):
             }
         zones_data.append(zone_entry)
 
-    generated_at = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    generated_at = now.strftime("%Y-%m-%d %H:%M UTC")
     data_payload = {
         "generated_at": generated_at,
+        "last_observed_at": df["timestamp"].max().strftime("%Y-%m-%d %H:%M UTC") if not df.empty else None,
+        "receiver": args.receiver,
         "span_minutes": int(span * 60),
         "band_order": band_order,
         "zones": zones_data,

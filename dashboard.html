@@ -485,7 +485,11 @@
                 .then(response => response.json())
                 .then(data => {
                     const meta = document.getElementById("meta");
-                    meta.textContent = `Last ${data.span_minutes} minutes · Updated ${data.generated_at}`;
+                    const windowText = `last ${data.span_minutes} minutes`;
+                    const observation = data.last_observed_at
+                        ? `Last observation ${data.last_observed_at} · ${windowText}`
+                        : `No ${data.receiver ? data.receiver + " " : ""}spots in the ${windowText}`;
+                    meta.textContent = `${observation} · Updated ${data.generated_at}`;
                     renderLegend();
                     buildTable(data);
                     applyTooltips(data);
