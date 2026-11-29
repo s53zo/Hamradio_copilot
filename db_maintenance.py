@@ -1,3 +1,4 @@
+import os
 import sqlite3
 
 def connect_to_db(db_name):
@@ -57,7 +58,7 @@ def vacuum_database(conn):
         print(f"Error during vacuum: {e}")
 
 def main():
-    db_name = "callsigns.db"
+    db_name = os.environ.get("COPILOT_DB", "callsigns.db")
     table_name = "callsigns"
     indexes = {
         "zone": "idx_zone",

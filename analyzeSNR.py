@@ -380,7 +380,7 @@ def generate_html_template(table_html, tooltip_content_html, caption_string):
   
 def run(publisher=None, include_solar_data=False):
     # Connect to the SQLite database
-    conn = sqlite3.connect('callsigns.db', timeout=5)
+    conn = sqlite3.connect(os.environ.get("COPILOT_DB", "callsigns.db"), timeout=5)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA busy_timeout=5000")

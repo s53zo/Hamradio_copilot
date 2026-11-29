@@ -1,3 +1,4 @@
+import os
 # Slope calculator and visualizer for debuging purposes
 import argparse
 import sqlite3
@@ -24,7 +25,7 @@ def fetch_snr_data(zone, band, time_range):
     Filters data within the specified time range.
     """
     try:
-        conn = sqlite3.connect('callsigns.db')
+        conn = sqlite3.connect(os.environ.get("COPILOT_DB", "callsigns.db"))
         query = """
         SELECT snr, timestamp
         FROM callsigns

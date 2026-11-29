@@ -26,7 +26,7 @@ telnet_pattern = re.compile(
 )
 
 # SQLite database file name
-db_file = 'callsigns.db'
+db_file = os.environ.get("COPILOT_DB", "callsigns.db")
 
 
 def setup_database():
@@ -348,7 +348,7 @@ def collect_mqtt(batch, receiver_countries, resolve, host, port, stopped, tls=Tr
 
 
 def run(connection_type, receiver_countries, mqtt_host, mqtt_port, host, port, login_callsign, mqtt_tls=True):
-    with open("cty.plist", "rb") as source:
+    with open(os.environ.get("COPILOT_CTY", "cty.plist"), "rb") as source:
         resolve = callsign_resolver(plistlib.load(source))
     conn, _ = setup_database()
     batch = SpotBatch(conn)

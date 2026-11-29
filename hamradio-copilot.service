@@ -3,11 +3,15 @@ Description=Hamradio Data Analysis Service
 After=network.target
 
 [Service]
-User=s53zo
-Group=s53zo
-WorkingDirectory=/opt/hamradio-copilot
-ExecStart=python3 /opt/hamradio-copilot/connect.py -c mqtt -r 499,497,503,504,206,239
+User=hamradio-copilot
+Group=hamradio-copilot
+StateDirectory=hamradio-copilot
+StateDirectoryMode=0750
+Environment=COPILOT_CTY=/usr/local/lib/hamradio-copilot/cty.plist
+WorkingDirectory=/var/lib/hamradio-copilot
+ExecStart=/usr/bin/python3 -EsB /usr/local/lib/hamradio-copilot/connect.py -c mqtt -r 499,497,503,504,206,239
 Restart=always
+RestartSec=5
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
@@ -22,7 +26,6 @@ RestrictSUIDSGID=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 RestrictNamespaces=true
 SystemCallArchitectures=native
-ReadWritePaths=/opt/hamradio-copilot
 UMask=027
 
 [Install]

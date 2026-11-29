@@ -1,0 +1,20 @@
+#!/bin/sh
+# Install from a verified checkout. Service restart and any database migration are separate.
+set -eu
+cd "$(dirname "$0")/.."
+app=/usr/local/lib/hamradio-copilot
+state=/var/lib/hamradio-copilot
+output=/opt/hamradio-copilot/html
+account=hamradio-copilot
+cty=${COPILOT_CTY:-cty.plist}
+test -s "$cty"
+getent group "$account" >/dev/null || groupadd --system "$account"
+id "$account" >/dev/null 2>&1 || useradd --system --gid "$account" --home-dir "$state" --no-create-home --shell /usr/sbin/nologin "$account"
+install -d -o root -g root -m 0755 "$app" "$app/vendor"
+install -m 0644 connect.py webSNR.py webSNR_S53M.py dashboard.html publication.py "$app/"
+install -m 0644 vendor/* "$app/vendor/"
+install -m 0644 "$cty" "$app/cty.plist"
+install -d -o "$account" -g "$account" -m 0750 "$state"
+install -d -o "$account" -g "$account" -m 0755 "$output" "$output/assets"
+install -m 0644 hamradio-copilot*.service /etc/systemd/system/
+systemctl daemon-reload

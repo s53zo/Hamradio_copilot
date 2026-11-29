@@ -1,13 +1,15 @@
 [Unit]
 Description=Hamradio Data Analysis Service
-After=network.target
+After=hamradio-copilot.service
 
 [Service]
-User=s53zo
-Group=s53zo
-WorkingDirectory=/opt/hamradio-copilot
-ExecStart=python3 /opt/hamradio-copilot/webSNR_S53M.py -o /opt/hamradio-copilot/html/
+User=hamradio-copilot
+Group=hamradio-copilot
+Environment=COPILOT_DB=/var/lib/hamradio-copilot/callsigns.db
+WorkingDirectory=/opt/hamradio-copilot/html
+ExecStart=/usr/bin/python3 -EsB /usr/local/lib/hamradio-copilot/webSNR_S53M.py -o /opt/hamradio-copilot/html/
 Restart=always
+RestartSec=5
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
@@ -22,7 +24,7 @@ RestrictSUIDSGID=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 RestrictNamespaces=true
 SystemCallArchitectures=native
-ReadWritePaths=/opt/hamradio-copilot
+ReadWritePaths=/opt/hamradio-copilot/html
 UMask=027
 
 [Install]

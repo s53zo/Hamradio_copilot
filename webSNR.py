@@ -104,11 +104,9 @@ def run(args, publisher=None):
     html_filename = f"index{suffix}.html"
     data_filename = f"data{suffix}.json"
     # Connect to the SQLite database
-    conn = sqlite3.connect('callsigns.db', timeout=5)
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=NORMAL")
-    conn.execute("PRAGMA busy_timeout=5000")
-  
+    db_path = Path(os.environ.get("COPILOT_DB", "callsigns.db")).resolve()
+    conn = sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=5)
+
     now = datetime.now(dt.timezone.utc)
     min_ts = now.timestamp() - (span * 3600)
     # Read data from the SQLite table `callsigns` into a pandas DataFrame
@@ -139,9 +137,6 @@ def run(args, publisher=None):
         
         # Convert 'timestamp' from UNIX timestamp (seconds) to datetime with UTC timezone
         df['timestamp'] = pd.to_datetime(df['timestamp'], unit='s', utc=True, errors='coerce')
-    except Exception as e:
-        print(f"Error: Unable to read data from the SQLite database. {e}")
-        return
     finally:
         conn.close()
 
