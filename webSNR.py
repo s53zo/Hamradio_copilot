@@ -1,4 +1,5 @@
-from publication import atomic_write, ensure_assets, S3Publisher
+from publication import ASSETS, S3Publisher, atomic_write, ensure_assets, write_if_changed
+from functools import lru_cache
 from pathlib import Path
 import re
 import time
@@ -7,7 +8,6 @@ from datetime import datetime, timedelta
 import pandas as pd
 import argparse
 import os
-import htmlmin
 import sqlite3
 import numpy as np
 import html
@@ -84,16 +84,16 @@ def band_trends(df):
     return trends
 
 
-def generate_html_template(data_url, asset_urls, receiver=None):
-    template = Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8")
+@lru_cache(maxsize=4)
+def generate_html_template(template, data_url, receiver=None):
     return (
         template.replace("__DATA_URL__", data_url)
         .replace("__TITLE__", html.escape(f"{receiver} SNR Report") if receiver else "Hamradio SNR Overview")
         .replace("__PAGE_WIDTH__", "1200" if receiver else "1280")
         .replace("__GRID_WIDTH__", "640" if receiver else "720")
-        .replace("__TOOLTIP_CSS__", asset_urls["tooltip_css"])
-        .replace("__TOOLTIP_JS__", asset_urls["tooltip_js"])
-        .replace("__TOOLTIP_LIB__", asset_urls["tooltip_library"])
+        .replace("__TOOLTIP_CSS__", ASSETS["tooltip_css"])
+        .replace("__TOOLTIP_JS__", ASSETS["tooltip_js"])
+        .replace("__TOOLTIP_LIB__", ASSETS["tooltip_library"])
     )
 
 def run(args, publisher=None):
@@ -205,12 +205,12 @@ def run(args, publisher=None):
     }
 
     payload = json.dumps(data_payload, ensure_ascii=True, allow_nan=False).encode()
+    template = Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8")
+    shell = generate_html_template(template, data_filename, args.receiver).encode()
     for folder in dict.fromkeys([Path(output_folder).resolve(), Path.cwd()]):
         atomic_write(folder / data_filename, payload)
-        assets = ensure_assets(folder)
-        shell = generate_html_template(data_filename, assets, args.receiver)
-        shell = htmlmin.minify(shell, remove_empty_space=True, remove_comments=True)
-        atomic_write(folder / html_filename, shell.encode())
+        ensure_assets(folder)
+        write_if_changed(folder / html_filename, shell)
 
     print(f"Table updated in {html_filename} and saved to '{output_folder}' at {generated_at}")
     
