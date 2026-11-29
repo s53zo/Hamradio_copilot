@@ -3,6 +3,7 @@ Description=Hamradio Data Analysis Service
 After=network.target
 
 [Service]
+Type=notify
 User=hamradio-copilot
 Group=hamradio-copilot
 StateDirectory=hamradio-copilot

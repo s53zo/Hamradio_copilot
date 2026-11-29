@@ -1,5 +1,6 @@
 [Unit]
 Description=Hamradio Data Analysis Service
+Wants=hamradio-copilot.service
 After=hamradio-copilot.service
 
 [Service]

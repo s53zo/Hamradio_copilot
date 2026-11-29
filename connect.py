@@ -347,6 +347,16 @@ def collect_mqtt(batch, receiver_countries, resolve, host, port, stopped, tls=Tr
         client.disconnect()
 
 
+def notify_ready():
+    """Release systemd dependents after SQLite has created the schema and WAL files."""
+    address = os.environ.get("NOTIFY_SOCKET")
+    if address:
+        if address.startswith("@"):
+            address = "\0" + address[1:]
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notifier:
+            notifier.sendto(b"READY=1", address)
+
+
 def run(connection_type, receiver_countries, mqtt_host, mqtt_port, host, port, login_callsign, mqtt_tls=True):
     with open(os.environ.get("COPILOT_CTY", "cty.plist"), "rb") as source:
         resolve = callsign_resolver(plistlib.load(source))
@@ -357,6 +367,7 @@ def run(connection_type, receiver_countries, mqtt_host, mqtt_port, host, port, l
         stopped.set()
     original_handlers = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
+        notify_ready()
         if connection_type == "mqtt":
             collect_mqtt(batch, receiver_countries, resolve, mqtt_host, mqtt_port, stopped, mqtt_tls)
         else:
