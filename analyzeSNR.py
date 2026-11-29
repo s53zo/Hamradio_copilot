@@ -8,7 +8,6 @@ import argparse
 import requests
 import xml.etree.ElementTree as ET
 import os
-import htmlmin
 import sqlite3
 import numpy as np  # Needed for numeric operations
 import html  # For escaping HTML content
@@ -872,12 +871,10 @@ def run(publisher=None, include_solar_data=False):
     </html>
     """
 
-    # Minify the final_html before writing it to the file
-    minified_html = htmlmin.minify(final_html, remove_empty_space=True, remove_comments=True)
-
+    content = final_html.encode("utf-8")
     for folder in dict.fromkeys([Path(output_folder).resolve(), Path.cwd()]):
         ensure_assets(folder)
-        atomic_write(folder / "index.html", minified_html.encode())
+        atomic_write(folder / "index.html", content)
 
     print(f"Table updated in index.html and saved to '{output_folder}' at {now}")
     
