@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 import time
 import datetime as dt
-from datetime import datetime, timedelta
+from datetime import datetime
 import pandas as pd
 import argparse
 import os
@@ -12,7 +12,6 @@ import sqlite3
 import numpy as np
 import html
 import json
-from scipy.stats import linregress
 
 pd.set_option('display.max_columns', None)
 pd.set_option('display.max_rows', None)
@@ -79,7 +78,13 @@ def band_trends(df):
         ema = minutes["mean"].ewm(span=5, adjust=False).mean()
         times = minutes.index.get_level_values("timestamp")
         elapsed = (times - times[0]).total_seconds() / 60
-        slope = float(linregress(elapsed, ema).slope) if len(times) > 1 else None
+        slope = None
+        if len(times) > 1:
+            minutes_elapsed = elapsed.to_numpy()
+            centered = minutes_elapsed - minutes_elapsed.mean()
+            # Least-squares slope with an intercept, in dB per minute.
+            values = ema.to_numpy()
+            slope = float(np.dot(centered, values - values.mean()) / np.dot(centered, centered))
         trends[key] = slope, [round(value, 2) for value in ema.tail(24)]
     return trends
 
