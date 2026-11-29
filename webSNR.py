@@ -1,4 +1,4 @@
-from publication import atomic_write, ensure_assets
+from publication import atomic_write, ensure_assets, upload_html
 from pathlib import Path
 import re
 import time
@@ -6,8 +6,6 @@ import datetime as dt
 from datetime import datetime, timedelta
 import pandas as pd
 import argparse
-import boto3
-from botocore.exceptions import NoCredentialsError, PartialCredentialsError
 import os
 import htmlmin
 import sqlite3
@@ -69,41 +67,6 @@ zone_name_map = {
     40: 'North Atlantic Zone: JW, JX, OX, R1FJ (Franz Josef Land), and TF.'
 }
 
-def get_aws_credentials():
-    access_key = input("Enter your AWS Access Key ID: ")
-    secret_key = input("Enter your AWS Secret Access Key: ")
-    bucket = input("Enter the name of the S3 Bucket you'd like to write to: ")
-    return {
-        'aws_access_key_id': access_key,
-        'aws_secret_access_key': secret_key,
-        's3_bucket': bucket
-    }
-
-def upload_file_to_s3(file_name, bucket_name, acc_key, sec_key):
-    """
-    Uploads the html file to the AWS S3 bucket.
-    """ 
-    creds = {
-        'aws_access_key_id': acc_key,
-        'aws_secret_access_key': sec_key
-    }
-    s3_client = boto3.client('s3', **creds)
-    obj_name = os.path.basename(file_name)
-
-    try:
-        s3_client.upload_file(file_name, bucket_name, obj_name, ExtraArgs={'ContentType':'text/html; charset=utf-8'})
-        print(f"File {file_name} uploaded successfully to {bucket_name}/{obj_name}")
-        return True
-    except FileNotFoundError:
-        print(f"The file {file_name} was not found")
-    except NoCredentialsError:
-        print("Credentials not available")
-    except PartialCredentialsError:
-        print("Incomplete credentials provided")
-    except Exception as e:
-        print(f"An error occurred: {e}")
-    quit(1)
-
 def band_trends(df):
     """Group once, preserving the original five-observation EMA and dB/minute slope."""
     averages = df.groupby(
@@ -133,7 +96,7 @@ def generate_html_template(data_url, asset_urls, receiver=None):
         .replace("__TOOLTIP_LIB__", asset_urls["tooltip_library"])
     )
 
-def run(args, access_key=None, secret_key=None, s3_buck=None):
+def run(args):
     span = args.range
     output_folder = args.output_folder
     debug = args.debug
@@ -252,11 +215,8 @@ def run(args, access_key=None, secret_key=None, s3_buck=None):
     print(f"Table updated in {html_filename} and saved to '{output_folder}' at {generated_at}")
     
     if args.use_s3:
-        if not (access_key and secret_key and s3_buck):
-            access_key = input("Enter your AWS Access Key ID: ")
-            secret_key = input("Enter your AWS Secret Access Key: ")
-            s3_buck = input("Enter the name of the S3 Bucket you'd like to write to: ")
-        upload_file_to_s3(html_filename, s3_buck, access_key, secret_key)
+        upload_html(Path(output_folder) / html_filename, args.s3_bucket)
+
 
 def main(default_receiver=None):
     parser = argparse.ArgumentParser(description="Generate a rolling SNR dashboard.")
@@ -266,6 +226,7 @@ def main(default_receiver=None):
     parser.add_argument("--receiver", default=default_receiver, help="Filter by receiver callsign")
     parser.add_argument("--output-name", help="Suffix for index_NAME.html and data_NAME.json")
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--s3-bucket", default=os.environ.get("COPILOT_S3_BUCKET"))
     parser.add_argument("--use-s3", action="store_true")
     parser.add_argument("-d", "--debug", action="store_true")
     # Accept historical no-op switches used by older general-dashboard invocations.
@@ -281,10 +242,10 @@ def main(default_receiver=None):
         parser.error("--output-name accepts only letters, digits, underscores and hyphens")
     if not all(np.isfinite(v) and v > 0 for v in (args.range, args.frequency)):
         parser.error("--range and --frequency must be finite positive numbers")
-    credentials = get_aws_credentials() if args.use_s3 else {}
+    if args.use_s3 and not args.s3_bucket:
+        parser.error("--use-s3 requires --s3-bucket or COPILOT_S3_BUCKET")
     while True:
-        run(args, credentials.get("aws_access_key_id"), credentials.get("aws_secret_access_key"),
-            credentials.get("s3_bucket"))
+        run(args)
         if args.once:
             break
         time.sleep(args.frequency * 60)

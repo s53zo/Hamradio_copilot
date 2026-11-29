@@ -39,3 +39,9 @@ def ensure_assets(output_folder):
     for key in ASSETS.values():
         write_if_changed(Path(output_folder) / key, (vendor / Path(key).name).read_bytes())
     return ASSETS
+
+
+def upload_html(path, bucket):
+    import boto3
+    boto3.client("s3").upload_file(str(path), bucket, path.name,
+                                   ExtraArgs={"ContentType": "text/html; charset=utf-8"})

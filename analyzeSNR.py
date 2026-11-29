@@ -1,12 +1,10 @@
 from pathlib import Path
-from publication import atomic_write, ensure_assets
+from publication import atomic_write, ensure_assets, upload_html
 import time
 import datetime as dt
 from datetime import datetime, timedelta
 import pandas as pd
 import argparse
-import boto3
-from botocore.exceptions import NoCredentialsError, PartialCredentialsError
 import requests
 import xml.etree.ElementTree as ET
 import os
@@ -36,6 +34,7 @@ parser.add_argument("-r", "--range", type=float, default=0.25,
                     help="Specify # of hours of data from current time to analyze. Default = 0.25")
 parser.add_argument("-o", "--output-folder", help="Specify the local folder to save the index.html file.",
                     default="local_html")
+parser.add_argument("--s3-bucket", default=os.environ.get("COPILOT_S3_BUCKET"))
 parser.add_argument("--use-s3", action="store_true", help="Enable uploading to S3")
 parser.add_argument("-d", "--debug", action="store_true", help="Enable debugging output")
 parser.add_argument("--include-solar-data", action="store_true", help="Include fetching and presenting solar data")
@@ -95,53 +94,6 @@ zone_name_map = {
     39: 'Madagascar Zone: D6, FT-W, FT-X, FT-Z, FH, FR, S7, VK0 (Heard Is.) VQ9, 3B6/7, 3B8, 3B9, 5R8 and some Antarctic stations.',
     40: 'North Atlantic Zone: JW, JX, OX, R1FJ (Franz Josef Land), and TF.'
 }
-
-def get_aws_credentials():
-    """
-    Prompts the user to input their AWS credentials and the bucket they'd like to upload to.
-
-    :return: A dictionary containing 'aws_access_key_id', 'aws_secret_access_key', and 's3_bucket'.
-    """
-    access_key = input("Enter your AWS Access Key ID: ")
-    secret_key = input("Enter your AWS Secret Access Key: ")
-    bucket = input("Enter the name of the S3 Bucket you'd like to write to: ")
-
-    return {
-        'aws_access_key_id': access_key,
-        'aws_secret_access_key': secret_key,
-        's3_bucket': bucket
-    }
-
-def upload_file_to_s3(file_name, bucket_name, acc_key, sec_key):
-    """
-    Uploads the html file to the AWS S3 bucket.
-
-    :param file_name: The name of the html file being uploaded.
-    :param bucket_name: The name of the bucket being uploaded to.
-    :param acc_key: The AWS access key for S3 access.
-    :param sec_key: The secret access key for the AWS access key.
-    :return: Boolean True if the file was uploaded successfully. False if not uploaded successfully.
-    """ 
-    creds = {
-        'aws_access_key_id': acc_key,
-        'aws_secret_access_key': sec_key
-    }
-    s3_client = boto3.client('s3', **creds)
-    obj_name = 'index.html'
-
-    try:
-        s3_client.upload_file(file_name, bucket_name, obj_name, ExtraArgs={'ContentType':'text/html; charset=utf-8'})
-        print(f"File {file_name} uploaded successfully to {bucket_name}/{obj_name}")
-        return True
-    except FileNotFoundError:
-        print(f"The file {file_name} was not found")
-    except NoCredentialsError:
-        print("Credentials not available")
-    except PartialCredentialsError:
-        print("Incomplete credentials provided")
-    except Exception as e:
-        print(f"An error occurred: {e}")
-    quit(1)
 
 def reformat_table(table):
     """
@@ -426,7 +378,7 @@ def generate_html_template(table_html, tooltip_content_html, caption_string):
     </style>
     """
   
-def run(access_key=None, secret_key=None, s3_buck=None, include_solar_data=False):
+def run(s3_bucket=None, include_solar_data=False):
     # Connect to the SQLite database
     conn = sqlite3.connect('callsigns.db', timeout=5)
     conn.execute("PRAGMA journal_mode=WAL")
@@ -930,26 +882,16 @@ def run(access_key=None, secret_key=None, s3_buck=None, include_solar_data=False
     print(f"Table updated in index.html and saved to '{output_folder}' at {now}")
     
     if use_s3:
-        if not (access_key and secret_key and s3_buck):
-            access_key = input("Enter your AWS Access Key ID: ")
-            secret_key = input("Enter your AWS Secret Access Key: ")
-            s3_buck = input("Enter the name of the S3 Bucket you'd like to write to: ")
-        upload_file_to_s3("index.html", s3_buck, access_key, secret_key)  # Upload index.html to S3 bucket
+        upload_html(Path(output_folder) / "index.html", s3_bucket)
+
 
 if __name__ == '__main__':
     time_to_wait = frequency * 60  # Time to wait in between re-running program
 
-    if use_s3:
-        credentials = get_aws_credentials()
-        aws_access_key = credentials['aws_access_key_id']
-        secret_access_key = credentials['aws_secret_access_key']
-        s3_bucket = credentials['s3_bucket']
-    else:
-        aws_access_key = None
-        secret_access_key = None
-        s3_bucket = None
+    if use_s3 and not args.s3_bucket:
+        parser.error("--use-s3 requires --s3-bucket or COPILOT_S3_BUCKET")
 
     while True:
-        run(aws_access_key, secret_access_key, s3_bucket, include_solar_data)
+        run(args.s3_bucket, include_solar_data)
         time.sleep(time_to_wait)
         
