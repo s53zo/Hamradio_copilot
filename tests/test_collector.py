@@ -11,5 +11,6 @@ class CallsignTests(unittest.TestCase):
             "K3": {"CQZone": 5},
             "N4": {"CQZone": 5},
         }
+        resolve = connect.callsign_resolver(countries)
         for call, zone in [("K3RW", 31), ("K3RWR", 5), ("N4UC", 4), ("N4UCU", 5)]:
-            self.assertEqual(connect.search_list(call, countries)["CQZone"], zone)
+            self.assertEqual(resolve(call)["CQZone"], zone)

@@ -2,6 +2,7 @@
 # connect.py
 
 import re
+from functools import lru_cache
 import socket
 import plistlib
 from datetime import datetime, timedelta
@@ -22,8 +23,6 @@ telnet_pattern = re.compile(
 # SQLite database file name
 db_file = 'callsigns.db'
 
-# Initialize the callsign cache
-callsign_cache = {}
 
 def setup_database():
     """
@@ -72,20 +71,17 @@ def delete_old_entries(cursor):
     logging.debug(f"Deleting entries older than timestamp {time_ago}.")
     cursor.execute('DELETE FROM callsigns WHERE timestamp <= ?', (time_ago,))
 
-def search_list(call_sign, cty_list):
-    """
-    Search through the cty.plist file to find CQZone and CountryCode information for the provided callsign.
-    Uses a cache to avoid redundant lookups.
-    """
-    if call_sign not in callsign_cache:
-        result = None
+def callsign_resolver(cty_list):
+    """Bind the lookup table and a bounded cache to this collector instance."""
+    @lru_cache(maxsize=16384)
+    def resolve(call_sign):
         for length in range(len(call_sign), 0, -1):
             info = cty_list.get(call_sign[:length])
             if info and (length == len(call_sign) or not info.get("ExactCallsign")):
-                result = {"CQZone": info.get("CQZone"), "CountryCode": info.get("ADIF")}
-                break
-        callsign_cache[call_sign] = result
-    return callsign_cache[call_sign]
+                return {"CQZone": info.get("CQZone"), "CountryCode": info.get("ADIF")}
+        return None
+
+    return resolve
 
 
 def calculate_band(freq, is_telnet=True):
@@ -202,6 +198,8 @@ def run(connection_type, receiver_countries, mqtt_host, mqtt_port, host, port, l
         print(f"Error: cty.plist not found.")
         return
 
+    resolve = callsign_resolver(cty_list)
+
     # Set up the SQLite database
     conn, cursor = setup_database()
 
@@ -265,11 +263,11 @@ def run(connection_type, receiver_countries, mqtt_host, mqtt_port, host, port, l
                             logging.debug(f"Matched data - Spotter: {spotter_callsign}, Frequency: {frequency}, Spotted Station: {call_sign}, Mode: {mode}, SNR: {snr}")
 
                             # Check if the spotter's country code matches any of the specified receiver countries
-                            spotter_result = search_list(spotter_callsign, cty_list)
+                            spotter_result = resolve(spotter_callsign)
                             if spotter_result and str(spotter_result["CountryCode"]) in receiver_countries:
                                 # Proceed to process the spot
                                 # Get the CQZone of the spotted callsign
-                                spotted_result = search_list(call_sign, cty_list)
+                                spotted_result = resolve(call_sign)
                                 if spotted_result:
                                     cq_zone = spotted_result["CQZone"]
                                     spotted_station = call_sign  # The spotted station is the call_sign
@@ -376,11 +374,11 @@ def run(connection_type, receiver_countries, mqtt_host, mqtt_port, host, port, l
             logging.debug(f"Processing spot: Spotter={spotter_callsign}, Frequency={frequency}, Spotted Station={call_sign}, Mode={mode}, SNR={snr}")
 
             # Check if the spotter exists in cty_list
-            spotter_result = search_list(spotter_callsign, cty_list)
+            spotter_result = resolve(spotter_callsign)
             if spotter_result:
                 # Proceed to process the spot
                 # Get the CQZone of the spotted callsign
-                spotted_result = search_list(call_sign, cty_list)
+                spotted_result = resolve(call_sign)
                 if spotted_result:
                     cq_zone = spotted_result["CQZone"]
                     spotted_station = call_sign  # The spotted station is the call_sign
