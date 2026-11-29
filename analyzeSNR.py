@@ -1,5 +1,5 @@
 from pathlib import Path
-from publication import atomic_write
+from publication import atomic_write, ensure_assets
 import time
 import datetime as dt
 from datetime import datetime, timedelta
@@ -21,11 +21,7 @@ pd.set_option('display.max_columns', None)
 pd.set_option('display.max_rows', None)
 pd.set_option('display.width', 2000)
 
-ASSET_SOURCES = {
-    "popper.min.js": "https://unpkg.com/@popperjs/core@2.11.8/dist/umd/popper.min.js",
-    "tippy-bundle.umd.min.js": "https://unpkg.com/tippy.js@6.3.7/dist/tippy-bundle.umd.min.js",
-    "tippy-scale.css": "https://unpkg.com/tippy.js@6.3.7/animations/scale.css",
-}
+
 
 parser = argparse.ArgumentParser(description='Analyze SNR and generate HTML report.')
 parser.add_argument("-f", "--frequency", help="Specify how often data is collected (in minutes). Default = 1",
@@ -430,41 +426,6 @@ def generate_html_template(table_html, tooltip_content_html, caption_string):
     </style>
     """
   
-def ensure_assets(output_folder):
-    assets_dir = os.path.join(output_folder, "assets")
-    os.makedirs(assets_dir, exist_ok=True)
-    local_paths = {}
-
-    for filename, url in ASSET_SOURCES.items():
-        asset_path = os.path.join(assets_dir, filename)
-        local_paths[filename] = asset_path
-        if not os.path.exists(asset_path) or os.path.getsize(asset_path) == 0:
-            try:
-                response = requests.get(url, timeout=(3, 10))
-                response.raise_for_status()
-                with open(asset_path, "wb") as handle:
-                    handle.write(response.content)
-            except Exception as e:
-                print(f"Warning: failed to fetch asset {url}: {e}")
-
-    use_local = all(
-        os.path.exists(path) and os.path.getsize(path) > 0
-        for path in local_paths.values()
-    )
-
-    if use_local:
-        return {
-            "tooltip_js": "assets/popper.min.js",
-            "tooltip_library": "assets/tippy-bundle.umd.min.js",
-            "tooltip_css": "assets/tippy-scale.css",
-        }
-
-    return {
-        "tooltip_js": ASSET_SOURCES["popper.min.js"],
-        "tooltip_library": ASSET_SOURCES["tippy-bundle.umd.min.js"],
-        "tooltip_css": ASSET_SOURCES["tippy-scale.css"],
-    }
-
 def run(access_key=None, secret_key=None, s3_buck=None, include_solar_data=False):
     # Connect to the SQLite database
     conn = sqlite3.connect('callsigns.db', timeout=5)
@@ -963,6 +924,7 @@ def run(access_key=None, secret_key=None, s3_buck=None, include_solar_data=False
     minified_html = htmlmin.minify(final_html, remove_empty_space=True, remove_comments=True)
 
     for folder in dict.fromkeys([Path(output_folder).resolve(), Path.cwd()]):
+        ensure_assets(folder)
         atomic_write(folder / "index.html", minified_html.encode())
 
     print(f"Table updated in index.html and saved to '{output_folder}' at {now}")

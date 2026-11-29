@@ -1,4 +1,4 @@
-from publication import atomic_write
+from publication import atomic_write, ensure_assets
 from pathlib import Path
 import re
 import time
@@ -8,7 +8,6 @@ import pandas as pd
 import argparse
 import boto3
 from botocore.exceptions import NoCredentialsError, PartialCredentialsError
-import requests
 import os
 import htmlmin
 import sqlite3
@@ -21,11 +20,7 @@ pd.set_option('display.max_columns', None)
 pd.set_option('display.max_rows', None)
 pd.set_option('display.width', 2000)
 
-ASSET_SOURCES = {
-    "popper.min.js": "https://unpkg.com/@popperjs/core@2.11.8/dist/umd/popper.min.js",
-    "tippy-bundle.umd.min.js": "https://unpkg.com/tippy.js@6.3.7/dist/tippy-bundle.umd.min.js",
-    "tippy-scale.css": "https://unpkg.com/tippy.js@6.3.7/animations/scale.css",
-}
+
 
 #band_order = ['160', '80', '40', '30', '20', '17', '15', '12', '10', '6']
 band_order = ['160', '80', '40', '20', '15', '10']
@@ -137,41 +132,6 @@ def generate_html_template(data_url, asset_urls, receiver=None):
         .replace("__TOOLTIP_JS__", asset_urls["tooltip_js"])
         .replace("__TOOLTIP_LIB__", asset_urls["tooltip_library"])
     )
-
-def ensure_assets(output_folder):
-    assets_dir = os.path.join(output_folder, "assets")
-    os.makedirs(assets_dir, exist_ok=True)
-    local_paths = {}
-
-    for filename, url in ASSET_SOURCES.items():
-        asset_path = os.path.join(assets_dir, filename)
-        local_paths[filename] = asset_path
-        if not os.path.exists(asset_path) or os.path.getsize(asset_path) == 0:
-            try:
-                response = requests.get(url, timeout=(3, 10))
-                response.raise_for_status()
-                with open(asset_path, "wb") as handle:
-                    handle.write(response.content)
-            except Exception as e:
-                print(f"Warning: failed to fetch asset {url}: {e}")
-
-    use_local = all(
-        os.path.exists(path) and os.path.getsize(path) > 0
-        for path in local_paths.values()
-    )
-
-    if use_local:
-        return {
-            "tooltip_js": "assets/popper.min.js",
-            "tooltip_library": "assets/tippy-bundle.umd.min.js",
-            "tooltip_css": "assets/tippy-scale.css",
-        }
-
-    return {
-        "tooltip_js": ASSET_SOURCES["popper.min.js"],
-        "tooltip_library": ASSET_SOURCES["tippy-bundle.umd.min.js"],
-        "tooltip_css": ASSET_SOURCES["tippy-scale.css"],
-    }
 
 def run(args, access_key=None, secret_key=None, s3_buck=None):
     span = args.range

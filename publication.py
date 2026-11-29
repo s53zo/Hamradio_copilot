@@ -16,3 +16,26 @@ def atomic_write(path, content):
             os.replace(temp.name, path)
         finally:
             Path(temp.name).unlink(missing_ok=True)
+
+
+ASSETS = {
+    "tooltip_js": "assets/popper.min.js",
+    "tooltip_library": "assets/tippy-bundle.umd.min.js",
+    "tooltip_css": "assets/tippy-scale.css",
+}
+
+
+def write_if_changed(path, content):
+    try:
+        if path.read_bytes() == content:
+            return
+    except FileNotFoundError:
+        pass
+    atomic_write(path, content)
+
+
+def ensure_assets(output_folder):
+    vendor = Path(__file__).with_name("vendor")
+    for key in ASSETS.values():
+        write_if_changed(Path(output_folder) / key, (vendor / Path(key).name).read_bytes())
+    return ASSETS
