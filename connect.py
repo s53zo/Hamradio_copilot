@@ -165,59 +165,39 @@ def login_to_server(s, login_callsign):
     """
     Handles the login process with the DX Cluster server.
     """
-    logging.debug("Starting login process.")
-    data = ''
-    s.setblocking(1)  # Temporarily set socket to blocking mode
+    deadline = time.monotonic() + 15
+    prompt = b""
     while True:
-        try:
-            chunk = s.recv(1024).decode('utf-8', errors='ignore')
-            data += chunk
-            logging.debug(f"Received during login: {chunk}")
-            if any(prompt in data.lower() for prompt in ['login:', 'call:', 'please enter your call:']):
-                break
-        except socket.error as e:
-            logging.error(f"Socket error during login: {e}")
-            time.sleep(0.1)
-            continue
-    # Send the callsign
-    s.sendall((login_callsign + '\n').encode('utf-8'))
-    logging.debug(f"Sent login callsign: {login_callsign}")
-    s.setblocking(0)  # Set socket back to non-blocking mode
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("DX cluster login timed out")
+        s.settimeout(remaining)
+        chunk = s.recv(1024)
+        if not chunk:
+            raise ConnectionError("DX cluster closed during login")
+        prompt = (prompt + chunk.lower())[-2048:]
+        if b"login:" in prompt or b"call:" in prompt:
+            s.sendall((login_callsign + "\n").encode())
+            s.setblocking(False)
+            return
+
 
 def reconnect(host, port, login_callsign, max_retries=10):
-    """
-    Attempt to reconnect to the DX Cluster server with an exponential backoff strategy.
-    """
-    logging.debug(f"Attempting to reconnect to {host}:{port} with max retries {max_retries}.")
-    retries = 0
-    backoff_time = 5  # Start with 5 seconds of wait time, then double for each retry
-
-    while retries < max_retries:
+    for attempt in range(max_retries):
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            s.connect((host, port))  # Try reconnecting
-            logging.debug(f"Successfully connected to {host}:{port}")
-            login_to_server(s, login_callsign)  # Handle the login process
-            s.setblocking(0)  # Set socket to non-blocking mode
-            logging.debug(f"Successfully logged in as {login_callsign}")
-            print(f"Connected and logged in to {host}:{port} as {login_callsign}")
-            return s
-        except (socket.error, socket.timeout) as e:
-            retries += 1
-            logging.debug(f"Reconnection attempt {retries} failed. Error: {e}")
-            print(f"Reconnection attempt {retries} failed. Error: {e}")
+            sock = socket.create_connection((host, port), timeout=10)
+            try:
+                login_to_server(sock, login_callsign)
+            except BaseException:
+                sock.close()
+                raise
+            return sock
+        except OSError:
+            if attempt + 1 == max_retries:
+                raise
+            logging.warning("DX cluster connection failed, retrying", exc_info=True)
+            time.sleep(min(60, 5 * 2 ** attempt))
 
-            if retries >= max_retries:
-                logging.error("Max retries reached. Exiting.")
-                print("Max retries reached. Exiting.")
-                raise Exception("Unable to reconnect after multiple attempts.")
-
-            logging.debug(f"Retrying in {backoff_time} seconds...")
-            print(f"Retrying in {backoff_time} seconds...")
-            time.sleep(backoff_time)
-            backoff_time *= 2  # Exponential backoff: double the wait time
-
-    return None  # In case the loop exits without success
 
 def run(connection_type, receiver_countries, mqtt_host, mqtt_port, host, port, login_callsign):
     """
@@ -264,6 +244,8 @@ def run(connection_type, receiver_countries, mqtt_host, mqtt_port, host, port, l
                         if not data:
                             logging.debug("Connection closed by server.")
                             print("Connection closed by server.")
+                            s.close()
+                            buffer = ""
                             s = reconnect(host, port, login_callsign)  # Reconnect if the connection is closed
                             continue
 
@@ -276,12 +258,19 @@ def run(connection_type, receiver_countries, mqtt_host, mqtt_port, host, port, l
                     except socket.error as e:
                         logging.error(f"Socket error: {e}. Reconnecting...")
                         print(f"Socket error: {e}. Reconnecting...")
+                        s.close()
+                        buffer = ""
                         s = reconnect(host, port, login_callsign)
                         continue
 
                     # Split the buffer by newlines; the last part may be incomplete
                     lines = buffer.split('\n')
                     buffer = lines[-1]  # Save the incomplete line back to the buffer
+                    if len(buffer) > 16384:
+                        s.close()
+                        buffer = ""
+                        s = reconnect(host, port, login_callsign)
+                        continue
                     logging.debug(f"Processing {len(lines)-1} complete lines from buffer.")
 
                     for line in lines[:-1]:  # Process all complete lines
