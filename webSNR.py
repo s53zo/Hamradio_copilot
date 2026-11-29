@@ -108,43 +108,22 @@ def upload_file_to_s3(file_name, bucket_name, acc_key, sec_key):
         print(f"An error occurred: {e}")
     quit(1)
 
-def compute_ema_slope(df, zone, band, span_minutes=5):
-    """
-    Computes the slope of the Exponential Moving Average (EMA) of SNR over time.
-    Returns slope and the EMA series for sparkline.
-    """
-    relevant_spots = df[(df['zone'] == zone) & (df['band'] == band)].copy()
+def band_trends(df):
+    """Group once, preserving the original five-observation EMA and dB/minute slope."""
+    averages = df.groupby(
+        ["zone", "band", df["timestamp"].dt.floor("min")], observed=True
+    )["snr"].agg(["mean", "size"])
+    trends = {}
+    for key, minutes in averages.groupby(level=["zone", "band"], observed=True):
+        if minutes["size"].sum() < 2:
+            continue
+        ema = minutes["mean"].ewm(span=5, adjust=False).mean()
+        times = minutes.index.get_level_values("timestamp")
+        elapsed = (times - times[0]).total_seconds() / 60
+        slope = float(linregress(elapsed, ema).slope) if len(times) > 1 else None
+        trends[key] = slope, [round(value, 2) for value in ema.tail(24)]
+    return trends
 
-    if len(relevant_spots) < 2:
-        return np.nan, pd.Series(dtype=float) # Return NaN slope and empty series for sparkline
-
-    relevant_spots.loc[:, 'minute'] = relevant_spots['timestamp'].dt.floor('min')
-    avg_per_minute = relevant_spots.groupby('minute')['snr'].mean().reset_index()
-
-    if len(avg_per_minute) < 2:
-        # Still return the (short) series for potential sparkline if needed
-        return np.nan, avg_per_minute.set_index('minute')['snr'].sort_index() 
-
-    # Ensure the index is datetime for EMA calculation
-    avg_per_minute = avg_per_minute.set_index('minute').sort_index()
-
-    # Calculate EMA
-    # Adjust span based on expected data frequency (e.g., 1 minute)
-    ema_snr = avg_per_minute['snr'].ewm(span=span_minutes, adjust=False).mean()
-
-    # Prepare data for regression on EMA
-    time_values = ema_snr.index.astype(np.int64) // 1e9 / 60 # Convert to minutes
-    snr_values_ema = ema_snr.values
-
-    if len(time_values) < 2 or time_values.nunique() == 1:
-        return np.nan, ema_snr # Return NaN slope but still return EMA data for sparkline
-
-    try:
-        slope, _, _, _, _ = linregress(time_values, snr_values_ema)
-        return slope, ema_snr # Return slope and EMA data
-    except Exception as e:
-        print(f"Error calculating EMA slope: {e}")
-        return np.nan, ema_snr # Return NaN slope but still return EMA data
 
 def generate_html_template(data_url, asset_urls, receiver=None):
     template = Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8")
@@ -260,54 +239,12 @@ def run(args, access_key=None, secret_key=None, s3_buck=None):
     df['band'] = df['band'].astype('category')
     df['band'] = df['band'].cat.set_categories(band_order)
 
-    all_zones = pd.Index(range(1, 41), name='zone') # Index 1-40 for accessing data
-
-    # --- Calculate Aggregated Stats (Median, IQR, Count) ---
-    agg_funcs = {
-        'snr': ['median', lambda x: x.quantile(0.25), lambda x: x.quantile(0.75)],
-        # Use a unique name for the count aggregation to avoid potential conflicts
-        'spotter': [('unique_spots', lambda x: len(set(zip(x, df.loc[x.index, 'spotted_station']))))] 
-    }
-    
-    # Group, aggregate, and unstack by band
-    stats_table = df.groupby(['zone', 'band'], observed=True).agg(agg_funcs).unstack(level='band')
-    stats_table = stats_table.sort_index(axis=0).sort_index(axis=1)
-    
-    # Select stats directly using MultiIndex columns and reindex to ensure all zones/bands
-    # These tables will have index 1-40
-    median_table = stats_table.get(('snr', 'median'), pd.DataFrame()).reindex(index=all_zones, columns=band_order)
-    q1_table = stats_table.get(('snr', '<lambda_0>'), pd.DataFrame()).reindex(index=all_zones, columns=band_order)
-    q3_table = stats_table.get(('snr', '<lambda_1>'), pd.DataFrame()).reindex(index=all_zones, columns=band_order)
-    count_table = stats_table.get(('spotter', 'unique_spots'), pd.DataFrame()).reindex(index=all_zones, columns=band_order).fillna(0).astype(int)
-
-    if debug:
-        print("Count Table:")
-        print(count_table.head())
-        print("Median Table:")
-        print(median_table.head())
-        print("Q1 Table:")
-        print(q1_table.head())
-        print("Q3 Table:")
-        print(q3_table.head())
-
-    def to_number(value):
-        if pd.isna(value):
-            return None
-        return float(value)
-
-    def series_to_list(series, limit=24):
-        if series is None or series.empty:
-            return []
-        values = [float(v) for v in series.tail(limit).tolist() if not pd.isna(v)]
-        return [round(v, 2) for v in values]
-
-    stations_by_zone_band = {}
-    if not df.empty:
-        stations_by_zone_band = (
-            df.groupby(['zone', 'band'], observed=True)['spotted_station']
-            .apply(lambda x: sorted(set(x)))
-            .to_dict()
-        )
+    keys = ["zone", "band"]
+    groups = df.groupby(keys, observed=True)
+    quantiles = groups["snr"].quantile([0.25, 0.5, 0.75]).unstack()
+    counts = df.drop_duplicates(keys + ["spotter", "spotted_station"]).groupby(keys, observed=True).size()
+    stations = groups["spotted_station"].agg(lambda calls: sorted(set(calls)))
+    trends = band_trends(df)
 
     zones_data = []
     for zone in range(1, 41):
@@ -318,21 +255,18 @@ def run(args, access_key=None, secret_key=None, s3_buck=None):
             "bands": {},
         }
         for band in band_order:
-            median_snr = median_table.get(band, pd.Series(dtype=float)).get(zone, np.nan)
-            q1_snr = q1_table.get(band, pd.Series(dtype=float)).get(zone, np.nan)
-            q3_snr = q3_table.get(band, pd.Series(dtype=float)).get(zone, np.nan)
-            count = count_table.get(band, pd.Series(dtype=int)).get(zone, 0)
-
-            ema_slope, ema_series = compute_ema_slope(df, zone, band)
-
+            key = zone, band
+            count = int(counts.get(key, 0))
+            q1, median, q3 = quantiles.loc[key].tolist() if count else (None, None, None)
+            slope, sparkline = trends.get(key, (None, []))
             zone_entry["bands"][band] = {
-                "median": to_number(median_snr),
-                "q1": to_number(q1_snr),
-                "q3": to_number(q3_snr),
-                "count": int(count) if not pd.isna(count) else 0,
-                "slope": to_number(ema_slope),
-                "sparkline": series_to_list(ema_series),
-                "stations": stations_by_zone_band.get((zone, band), []),
+                "median": median,
+                "q1": q1,
+                "q3": q3,
+                "count": count,
+                "slope": slope,
+                "sparkline": sparkline,
+                "stations": stations.get(key, []),
             }
         zones_data.append(zone_entry)
 
