@@ -14,3 +14,18 @@ class CallsignTests(unittest.TestCase):
         resolve = connect.callsign_resolver(countries)
         for call, zone in [("K3RW", 31), ("K3RWR", 5), ("N4UC", 4), ("N4UCU", 5)]:
             self.assertEqual(resolve(call)["CQZone"], zone)
+
+
+class ReportTests(unittest.TestCase):
+    def test_report_admission(self):
+        import json
+        report = dict(rc="s53m", sc="K3RWR", ra=499, rp=0, t=10000, f=14074000)
+        def parse(**changes):
+            payload = json.dumps(report | changes).encode()
+            return connect.parse_mqtt_spot(payload, {"499"}, lambda _: {"CQZone": 5}, 10001)
+        self.assertEqual(parse(), (5, 20, 0, 10000, "S53M", "K3RWR"))
+        self.assertIsNone(parse(ra=100))
+        for changes in [dict(t=None), dict(t=1), dict(t=20000), dict(sc=[]),
+                        dict(rp="NaN"), dict(f="inf"), dict(rp=True)]:
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                parse(**changes)

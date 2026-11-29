@@ -14,6 +14,8 @@ import time
 import logging
 import paho.mqtt.client as mqtt
 import json
+import math
+from collections import Counter
 
 # Regular expression pattern for telnet data
 telnet_pattern = re.compile(
@@ -71,7 +73,7 @@ def delete_old_entries(cursor):
     """
     time_ago = datetime.now().timestamp() - timedelta(minutes=60).total_seconds()
     logging.debug(f"Deleting entries older than timestamp {time_ago}.")
-    cursor.execute('DELETE FROM callsigns WHERE timestamp <= ?', (time_ago,))
+    cursor.execute('DELETE FROM callsigns WHERE timestamp IS NULL OR timestamp <= ?', (time_ago,))
 
 def callsign_resolver(cty_list):
     """Bind the lookup table and a bounded cache to this collector instance."""
@@ -123,6 +125,41 @@ def calculate_band(freq, is_telnet=True):
     else:
         logging.debug(f"Frequency '{freq_khz}' does not match any known band.")
         return None
+
+def finite_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise ValueError("invalid number")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("non-finite number")
+    return number
+
+
+def parse_mqtt_spot(payload, receiver_countries, resolve, now):
+    if len(payload) > 16384:
+        raise ValueError("oversize report")
+    spot = json.loads(payload.decode("utf-8"))
+    if not isinstance(spot, dict):
+        raise ValueError("expected a report object")
+    if str(spot.get("ra")) not in receiver_countries:
+        return None
+    calls = []
+    for key in ("rc", "sc"):
+        call = spot.get(key)
+        if not isinstance(call, str) or not re.fullmatch(r"[A-Za-z0-9/_-]{1,32}", call):
+            raise ValueError("invalid callsign")
+        calls.append(call.upper())
+    receiver, transmitter = calls
+    timestamp = finite_number(spot.get("t"))
+    if not now - 3600 < timestamp <= now + 300:
+        raise ValueError("timestamp outside retention or clock tolerance")
+    snr = finite_number(spot.get("rp"))
+    band = calculate_band(finite_number(spot.get("f")), is_telnet=False)
+    station = resolve(transmitter)
+    if band and station and station["CQZone"] and resolve(receiver):
+        return station["CQZone"], band, snr, timestamp, receiver, transmitter
+    return None
+
 
 def login_to_server(s, login_callsign):
     """
@@ -347,62 +384,27 @@ def run(connection_type, receiver_countries, mqtt_host, mqtt_port, host, port, l
             else:
                 logging.error(f"Failed to connect to MQTT broker. Return code {rc}")
 
+        rejected = Counter()
+
         def on_message(client, userdata, msg):
             nonlocal buffer_entry_count, buffer_list, last_update_time
-            data = msg.payload.decode('utf-8')
-            logging.debug(f"Received MQTT message on topic '{msg.topic}': {data}")
-
-            # Parse the JSON payload
             try:
-                spot = json.loads(data)
-                logging.debug(f"Parsed JSON data: {spot}")
-            except json.JSONDecodeError as e:
-                logging.error(f"JSON decoding error: {e}")
-                return
-
-            # Extract relevant fields
-            spotter_callsign = spot.get('rc')  # Receiver call is the spotter
-            frequency = spot.get('f')
-            call_sign = spot.get('sc')  # Sender call is the spotted station
-            mode = spot.get('md')
-            snr = spot.get('rp')
-            timestamp = spot.get('t')
-            receiver_country_code = spot.get('ra')  # Receiver country code
-
-            if str(receiver_country_code) not in receiver_countries:
-                logging.debug(f"Receiver country code '{receiver_country_code}' does not match the specified countries '{receiver_countries}'. Skipping entry.")
-                return
-
-            logging.debug(f"Processing spot: Spotter={spotter_callsign}, Frequency={frequency}, Spotted Station={call_sign}, Mode={mode}, SNR={snr}")
-
-            # Check if the spotter exists in cty_list
-            spotter_result = resolve(spotter_callsign)
-            if spotter_result:
-                # Proceed to process the spot
-                # Get the CQZone of the spotted callsign
-                spotted_result = resolve(call_sign)
-                if spotted_result:
-                    cq_zone = spotted_result["CQZone"]
-                    spotted_station = call_sign  # The spotted station is the call_sign
-                else:
-                    cq_zone = None
-                    spotted_station = "Unknown"
-
-                band = calculate_band(frequency, is_telnet=False)
-                if band and cq_zone and snr is not None:
-                    # Add the enhanced callsign info to the buffer list
-                    buffer_list.append((cq_zone, band, snr, timestamp, spotter_callsign, spotted_station))
-                    logging.debug(f"Added entry to buffer list: {(cq_zone, band, snr, timestamp, spotter_callsign, spotted_station)}")
-                    buffer_entry_count += 1  # Increment the count of valid entries processed
-                else:
-                    logging.debug("Invalid data encountered. Skipping entry.")
-            else:
-                logging.debug(f"Spotter '{spotter_callsign}' not found in cty_list. Skipping entry.")
+                row = parse_mqtt_spot(msg.payload, receiver_countries, resolve, time.time())
+            except (ValueError, OverflowError, RecursionError) as exc:
+                rejected[type(exc).__name__] += 1
+                logging.debug("Discarded invalid MQTT report: %s", exc)
+                row = None
+            if row:
+                buffer_list.append(row)
+                buffer_entry_count += 1
 
             # Every 500 lines or 30 seconds, update the database with the new info
             now = datetime.now()
             if ((buffer_entry_count >= 500) or (now.timestamp() - last_update_time > 30)) and buffer_list:
                 logging.debug(f"Updating database with {len(buffer_list)} entries.")
+                if rejected:
+                    logging.warning("Invalid MQTT reports since last flush: %s", dict(rejected))
+                    rejected.clear()
                 insert_batch(cursor, buffer_list)
                 delete_old_entries(cursor)  # Keep the database size manageable
                 conn.commit()  # Commit the changes
