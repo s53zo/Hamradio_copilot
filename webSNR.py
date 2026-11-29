@@ -1,3 +1,4 @@
+from publication import atomic_write
 from pathlib import Path
 import re
 import time
@@ -280,27 +281,13 @@ def run(args, access_key=None, secret_key=None, s3_buck=None):
         "zones": zones_data,
     }
 
-    os.makedirs(output_folder, exist_ok=True)
-    with open(data_filename, "w", encoding="utf-8") as data_file:
-        json.dump(data_payload, data_file, ensure_ascii=True)
-    with open(os.path.join(output_folder, data_filename), "w", encoding="utf-8") as data_file:
-        json.dump(data_payload, data_file, ensure_ascii=True)
-
-    # Generate final HTML shell
-    asset_urls = ensure_assets(output_folder)
-    final_html = generate_html_template(data_filename, asset_urls, args.receiver)
-
-    # Minify the HTML
-    minified_html = htmlmin.minify(final_html, remove_empty_space=True, remove_comments=True)
-
-    # Save files
-    with open(html_filename, "w", encoding="utf-8") as text_file:
-        text_file.write(minified_html)
-
-    os.makedirs(output_folder, exist_ok=True)
-    local_file_path = os.path.join(output_folder, html_filename)
-    with open(local_file_path, "w", encoding="utf-8") as local_file:
-        local_file.write(minified_html)
+    payload = json.dumps(data_payload, ensure_ascii=True, allow_nan=False).encode()
+    for folder in dict.fromkeys([Path(output_folder).resolve(), Path.cwd()]):
+        atomic_write(folder / data_filename, payload)
+        assets = ensure_assets(folder)
+        shell = generate_html_template(data_filename, assets, args.receiver)
+        shell = htmlmin.minify(shell, remove_empty_space=True, remove_comments=True)
+        atomic_write(folder / html_filename, shell.encode())
 
     print(f"Table updated in {html_filename} and saved to '{output_folder}' at {generated_at}")
     

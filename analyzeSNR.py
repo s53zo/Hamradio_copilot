@@ -1,3 +1,5 @@
+from pathlib import Path
+from publication import atomic_write
 import time
 import datetime as dt
 from datetime import datetime, timedelta
@@ -957,15 +959,8 @@ def run(access_key=None, secret_key=None, s3_buck=None, include_solar_data=False
     # Minify the final_html before writing it to the file
     minified_html = htmlmin.minify(final_html, remove_empty_space=True, remove_comments=True)
 
-    # Write the minified HTML to index.html
-    with open("index.html", "w", encoding="utf-8") as text_file:  # Write minified HTML data to index.html file.
-        text_file.write(minified_html)
-
-    # Save a copy to the specified local folder
-    os.makedirs(output_folder, exist_ok=True)
-    local_file_path = os.path.join(output_folder, "index.html")
-    with open(local_file_path, "w", encoding="utf-8") as local_file:
-        local_file.write(minified_html)
+    for folder in dict.fromkeys([Path(output_folder).resolve(), Path.cwd()]):
+        atomic_write(folder / "index.html", minified_html.encode())
 
     print(f"Table updated in index.html and saved to '{output_folder}' at {now}")
     
