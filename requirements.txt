@@ -6,6 +6,6 @@ scipy==1.15.3
 # Optional S3 publication
 boto3==1.37.9
 # Legacy analyzeSNR.py report and slope.py plot
-requests==2.32.3
+requests==2.33.0
 Jinja2==3.1.6
 matplotlib==3.10.1
