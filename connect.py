@@ -9,6 +9,8 @@ from datetime import datetime, timedelta
 import sqlite3
 import argparse
 import os
+import signal
+from threading import Event
 import select
 import time
 import logging
@@ -199,251 +201,171 @@ def reconnect(host, port, login_callsign, max_retries=10):
             time.sleep(min(60, 5 * 2 ** attempt))
 
 
-def run(connection_type, receiver_countries, mqtt_host, mqtt_port, host, port, login_callsign):
-    """
-    Main function to connect to the DX Cluster or MQTT broker, receive and process data, and store it in the SQLite database.
-    Handles data processing and resource cleanup.
-    """
-    last_update_time = datetime.now().timestamp()
-    logging.debug(f"Starting main run function with connection_type={connection_type}, receiver_countries={receiver_countries}")
+class SpotBatch:
+    def __init__(self, connection):
+        self.connection = connection
+        self.rows = []
+        self.deadline = time.monotonic() + 30
 
-    # Load the cty.plist file with callsign information
-    try:
-        with open("cty.plist", 'rb') as infile:
-            cty_list = plistlib.load(infile, dict_type=dict)
-            logging.debug("Loaded cty.plist successfully.")
-    except FileNotFoundError:
-        logging.error("Error: cty.plist not found.")
-        print(f"Error: cty.plist not found.")
-        return
-
-    resolve = callsign_resolver(cty_list)
-
-    # Set up the SQLite database
-    conn, cursor = setup_database()
-
-    buffer_entry_count = 0  # Track how many valid entries are processed between updates
-    buffer_list = []  # List to hold data entries before inserting into the database
-
-    if connection_type == 'telnet':
-        # Establish the initial socket connection
-        s = reconnect(host, port, login_callsign)
-
-        buffer = ""  # Buffer to store incoming data
-
-        try:
-            while True:
-                now = datetime.now()  # Cache the current time
-                ready_to_read, _, _ = select.select([s], [], [], 1)  # Wait up to 1 second for data
-
-                if ready_to_read:
-                    try:
-                        data = s.recv(1024).decode('utf-8', errors='ignore')  # Non-blocking read, only if data is available
-                        logging.debug(f"Received data: {data}")
-
-                        if not data:
-                            logging.debug("Connection closed by server.")
-                            print("Connection closed by server.")
-                            s.close()
-                            buffer = ""
-                            s = reconnect(host, port, login_callsign)  # Reconnect if the connection is closed
-                            continue
-
-                        buffer += data  # Append the received data to the buffer
-
-                    except UnicodeDecodeError as e:
-                        logging.error(f"Decoding error: {e}")
-                        print(f"Decoding error: {e}")
-                        continue
-                    except socket.error as e:
-                        logging.error(f"Socket error: {e}. Reconnecting...")
-                        print(f"Socket error: {e}. Reconnecting...")
-                        s.close()
-                        buffer = ""
-                        s = reconnect(host, port, login_callsign)
-                        continue
-
-                    # Split the buffer by newlines; the last part may be incomplete
-                    lines = buffer.split('\n')
-                    buffer = lines[-1]  # Save the incomplete line back to the buffer
-                    if len(buffer) > 16384:
-                        s.close()
-                        buffer = ""
-                        s = reconnect(host, port, login_callsign)
-                        continue
-                    logging.debug(f"Processing {len(lines)-1} complete lines from buffer.")
-
-                    for line in lines[:-1]:  # Process all complete lines
-                        line = line.strip()
-                        logging.debug(f"Processing line: {line}")
-
-                        match = telnet_pattern.search(line)  # Use the telnet regex
-
-                        if match:
-                            # Mapping receiver call to spotter and sender call to spotted station
-                            spotter_callsign = match.group(1).rstrip('-#')  # Spotter (receiver call)
-                            frequency = match.group(2)
-                            call_sign = match.group(3)  # Spotted station (sender call)
-                            mode = match.group(4)
-                            snr = match.group(5).replace(" ", "")
-                            timestamp = now.timestamp()
-
-                            logging.debug(f"Matched data - Spotter: {spotter_callsign}, Frequency: {frequency}, Spotted Station: {call_sign}, Mode: {mode}, SNR: {snr}")
-
-                            # Check if the spotter's country code matches any of the specified receiver countries
-                            spotter_result = resolve(spotter_callsign)
-                            if spotter_result and str(spotter_result["CountryCode"]) in receiver_countries:
-                                # Proceed to process the spot
-                                # Get the CQZone of the spotted callsign
-                                spotted_result = resolve(call_sign)
-                                if spotted_result:
-                                    cq_zone = spotted_result["CQZone"]
-                                    spotted_station = call_sign  # The spotted station is the call_sign
-                                else:
-                                    cq_zone = None
-                                    spotted_station = "Unknown"
-
-                                band = calculate_band(frequency, is_telnet=True)
-                                if band and cq_zone and snr:
-                                    # Add the enhanced callsign info to the buffer list
-                                    buffer_list.append((cq_zone, band, snr, timestamp, spotter_callsign, spotted_station))
-                                    logging.debug(f"Added entry to buffer list: {(cq_zone, band, snr, timestamp, spotter_callsign, spotted_station)}")
-                                    buffer_entry_count += 1  # Increment the count of valid entries processed
-                                else:
-                                    logging.debug("Invalid data encountered. Skipping entry.")
-                            else:
-                                logging.debug(f"Spotter '{spotter_callsign}' country code does not match receiver countries '{receiver_countries}'. Skipping entry.")
-                        else:
-                            logging.debug("No regex match found for line. Skipping entry.")
-
-                # Every 500 lines or 30 seconds, update the database with the new info
-                if ((buffer_entry_count >= 500) or (now.timestamp() - last_update_time > 30)) and buffer_list:
-                    logging.debug(f"Updating database with {len(buffer_list)} entries.")
-                    insert_batch(cursor, buffer_list)
-                    delete_old_entries(cursor)  # Keep the database size manageable
-                    conn.commit()  # Commit the changes
-
-                    last_update_time = now.timestamp()
-
-                    # Get the current time and print it along with the update message
-                    current_time = now.strftime("%Y-%m-%d %H:%M:%S")
-                    print(f"Database updated on {current_time}. Processed {buffer_entry_count} total entries from the buffer.")
-
-                    # Reset buffer entry count and list after each update
-                    buffer_entry_count = 0
-                    buffer_list = []
-        except KeyboardInterrupt:
-            # Handle clean exit on Ctrl+C
-            logging.info("KeyboardInterrupt received. Exiting gracefully...")
-            print("Exiting... Please wait while resources are being cleaned up.")
-        finally:
-            # Clean up resources
-            try:
-                if s:
-                    s.close()
-                    logging.debug("Socket connection closed.")
-            except Exception as e:
-                logging.error(f"Error closing socket: {e}")
-
-            try:
-                if conn:
-                    conn.commit()
-                    conn.close()
-                    logging.debug("Database connection closed.")
-            except Exception as e:
-                logging.error(f"Error closing database connection: {e}")
-
-            logging.info("Cleanup complete. Goodbye!")
-    elif connection_type == 'mqtt':
-        # MQTT Connection and processing
-        logging.debug(f"Connecting to MQTT broker at {mqtt_host}:{mqtt_port} and subscribing to relevant topics.")
-
-        client = mqtt.Client(client_id="S50DXS")
-        
-        
-        def on_connect(client, userdata, flags, rc):
-            if rc == 0:
-                logging.debug("Connected to MQTT broker successfully.")
-                print("Connected to MQTT broker successfully.")
-                # Subscribe to topics for the specified receiver countries
-                for country_code in receiver_countries:
-                    topic = f"pskr/filter/v2/+/+/+/+/+/+/+/{country_code}"
-                    logging.debug(f"Subscribing to topic '{topic}'")
-                    client.subscribe(topic)
-            else:
-                logging.error(f"Failed to connect to MQTT broker. Return code {rc}")
-
-        rejected = Counter()
-
-        def on_message(client, userdata, msg):
-            nonlocal buffer_entry_count, buffer_list, last_update_time
-            try:
-                row = parse_mqtt_spot(msg.payload, receiver_countries, resolve, time.time())
-            except (ValueError, OverflowError, RecursionError) as exc:
-                rejected[type(exc).__name__] += 1
-                logging.debug("Discarded invalid MQTT report: %s", exc)
-                row = None
-            if row:
-                buffer_list.append(row)
-                buffer_entry_count += 1
-
-            # Every 500 lines or 30 seconds, update the database with the new info
-            now = datetime.now()
-            if ((buffer_entry_count >= 500) or (now.timestamp() - last_update_time > 30)) and buffer_list:
-                logging.debug(f"Updating database with {len(buffer_list)} entries.")
-                if rejected:
-                    logging.warning("Invalid MQTT reports since last flush: %s", dict(rejected))
-                    rejected.clear()
-                insert_batch(cursor, buffer_list)
-                delete_old_entries(cursor)  # Keep the database size manageable
-                conn.commit()  # Commit the changes
-
-                last_update_time = now.timestamp()
-
-                # Get the current time and print it along with the update message
-                current_time = now.strftime("%Y-%m-%d %H:%M:%S")
-                print(f"Database updated on {current_time}. Processed {buffer_entry_count} total entries from the buffer.")
-
-                # Reset buffer entry count and list after each update
-                buffer_entry_count = 0
-                buffer_list = []
-
-        client.on_connect = on_connect
-        client.on_message = on_message
-
-        try:
-            client.connect(mqtt_host, mqtt_port, 60)
-        except Exception as e:
-            logging.error(f"Failed to connect to MQTT broker: {e}")
-            print(f"Failed to connect to MQTT broker: {e}")
+    def flush(self, force=False):
+        if not force and len(self.rows) < 500 and time.monotonic() < self.deadline:
             return
+        # The connection context rolls back inserts too if retention or commit fails.
+        while True:
+            try:
+                with self.connection:
+                    cursor = self.connection.cursor()
+                    insert_batch(cursor, self.rows)
+                    delete_old_entries(cursor)
+                break
+            except sqlite3.OperationalError as exc:
+                if getattr(exc, "sqlite_errorcode", 0) & 0xff not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    raise
+                logging.warning("Database busy, retaining %d pending spots", len(self.rows))
+                time.sleep(0.5)
+        self.rows.clear()
+        self.deadline = time.monotonic() + 30
 
-        # Start the loop
+
+def collect_telnet(batch, receiver_countries, resolve, host, port, login_callsign, stopped):
+    sock = None
+    partial = ""
+    retry_at = 0
+    delay = 5
+    try:
+        while not stopped.is_set():
+            batch.flush()
+            if sock is None:
+                if time.monotonic() < retry_at:
+                    stopped.wait(1)
+                    continue
+                try:
+                    sock = reconnect(host, port, login_callsign, max_retries=1)
+                except OSError as exc:
+                    logging.warning("DX cluster connection failed: %s", exc)
+                    retry_at = time.monotonic() + delay
+                    delay = min(60, delay * 2)
+                    continue
+                delay = 5
+            try:
+                if not select.select([sock], [], [], 1)[0]:
+                    continue
+                chunk = sock.recv(4096)
+                if not chunk:
+                    raise ConnectionError("DX cluster closed connection")
+                lines = (partial + chunk.decode("utf-8", errors="ignore")).split("\n")
+                partial = lines.pop()
+                if len(partial) > 16384:
+                    raise ConnectionError("DX cluster line exceeds size limit")
+            except OSError as exc:
+                logging.warning("Reconnecting to DX cluster: %s", exc)
+                sock.close()
+                sock = None
+                partial = ""
+                retry_at = time.monotonic() + delay
+                continue
+            for line in lines:
+                match = telnet_pattern.search(line)
+                if not match:
+                    continue
+                receiver, frequency, transmitter, _, snr = match.groups()
+                receiver = receiver.rstrip("-#").upper()
+                transmitter = transmitter.upper()
+                site = resolve(receiver)
+                if not site or str(site["CountryCode"]) not in receiver_countries:
+                    continue
+                station = resolve(transmitter)
+                band = calculate_band(frequency)
+                if station and station["CQZone"] and band:
+                    batch.rows.append((station["CQZone"], band, float(snr), time.time(),
+                                       receiver, transmitter))
+    finally:
+        if sock:
+            sock.close()
+
+
+def collect_mqtt(batch, receiver_countries, resolve, host, port, stopped):
+    client = mqtt.Client(client_id="S50DXS")
+    rejected = Counter()
+
+    def on_connect(client, userdata, flags, rc):
+        if rc != 0:
+            logging.warning("MQTT broker refused connection: %s", rc)
+            return
+        for country in receiver_countries:
+            client.subscribe(f"pskr/filter/v2/+/+/+/+/+/+/+/{country}")
+
+    def on_message(client, userdata, msg):
         try:
-            client.loop_forever()
-        except KeyboardInterrupt:
-            logging.info("KeyboardInterrupt received. Exiting gracefully...")
-            print("Exiting... Please wait while resources are being cleaned up.")
-        finally:
-            # Clean up resources
+            row = parse_mqtt_spot(msg.payload, receiver_countries, resolve, time.time())
+        except (ValueError, OverflowError, RecursionError) as exc:
+            rejected[type(exc).__name__] += 1
+            logging.debug("Discarded invalid MQTT report: %s", exc)
+            return
+        if row:
+            batch.rows.append(row)
+
+    client.on_connect = on_connect
+    client.on_message = on_message
+    connected = False
+    delay = 1
+    retry_at = 0
+    report_at = time.monotonic() + 60
+    try:
+        while not stopped.is_set():
+            batch.flush()
+            now = time.monotonic()
+            if now >= report_at:
+                if rejected:
+                    logging.warning("Rejected MQTT reports: %s", dict(rejected))
+                    rejected.clear()
+                report_at = now + 60
+            if now < retry_at:
+                stopped.wait(min(1, retry_at - now))
+                continue
             try:
+                if not connected:
+                    rc = client.connect(host, port, keepalive=60)
+                    if rc != mqtt.MQTT_ERR_SUCCESS:
+                        raise ConnectionError(mqtt.error_string(rc))
+                    connected = True
+                rc = client.loop(timeout=1)
+                if rc != mqtt.MQTT_ERR_SUCCESS:
+                    raise ConnectionError(mqtt.error_string(rc))
+                if client.is_connected():
+                    delay = 1
+            except OSError as exc:
                 client.disconnect()
-                logging.debug("Disconnected from MQTT broker.")
-            except Exception as e:
-                logging.error(f"Error disconnecting MQTT client: {e}")
+                connected = False
+                logging.warning("MQTT connection failed, retrying in %ss: %s", delay, exc)
+                retry_at = time.monotonic() + delay
+                delay = min(delay * 2, 60)
+    finally:
+        client.disconnect()
 
-            try:
-                if conn:
-                    conn.commit()
-                    conn.close()
-                    logging.debug("Database connection closed.")
-            except Exception as e:
-                logging.error(f"Error closing database connection: {e}")
 
-            logging.info("Cleanup complete. Goodbye!")
-    else:
-        logging.error(f"Unknown connection type '{connection_type}'.")
-        print(f"Unknown connection type '{connection_type}'.")
+def run(connection_type, receiver_countries, mqtt_host, mqtt_port, host, port, login_callsign):
+    with open("cty.plist", "rb") as source:
+        resolve = callsign_resolver(plistlib.load(source))
+    conn, _ = setup_database()
+    batch = SpotBatch(conn)
+    stopped = Event()
+    def stop(signum, frame):
+        stopped.set()
+    original_handlers = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        if connection_type == "mqtt":
+            collect_mqtt(batch, receiver_countries, resolve, mqtt_host, mqtt_port, stopped)
+        else:
+            collect_telnet(batch, receiver_countries, resolve, host, port, login_callsign, stopped)
+    finally:
+        try:
+            batch.flush(force=True)
+        finally:
+            conn.close()
+            for sig, handler in original_handlers.items():
+                signal.signal(sig, handler)
+
 
 if __name__ == '__main__':
     # Argument parser for command-line options

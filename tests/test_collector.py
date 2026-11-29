@@ -29,3 +29,22 @@ class ReportTests(unittest.TestCase):
                         dict(rp="NaN"), dict(f="inf"), dict(rp=True)]:
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 parse(**changes)
+
+
+class BatchTests(unittest.TestCase):
+    def test_idle_and_shutdown_flush_once(self):
+        from unittest.mock import patch
+        with patch.object(connect, "db_file", ":memory:"):
+            conn, _ = connect.setup_database()
+        with conn:
+            batch = connect.SpotBatch(conn)
+            row = (5, 20, -1, connect.time.time(), "S53M", "K3RWR")
+            batch.rows.append(row)
+            batch.flush()
+            self.assertEqual(len(batch.rows), 1)
+            batch.deadline = 0
+            batch.flush()
+            batch.rows.append(row)
+            batch.flush(force=True)
+            self.assertEqual(conn.execute("select count(*) from callsigns").fetchone()[0], 2)
+        conn.close()
